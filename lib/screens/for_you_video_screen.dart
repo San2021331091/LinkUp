@@ -9,18 +9,40 @@ import 'package:vibely/widgets/video_player_item.dart';
 import 'package:vibely/widgets/comment_sheet.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 
-class ForYouVideoScreen extends StatelessWidget {
+class ForYouVideoScreen extends StatefulWidget {
   const ForYouVideoScreen({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final controller = Get.put(VideoFeedController());
+  State<ForYouVideoScreen> createState() => _ForYouVideoScreenState();
+}
+
+class _ForYouVideoScreenState extends State<ForYouVideoScreen> {
+  late final VideoFeedController controller;
+  final PageController _pageController = PageController();
+
+  @override
+  void initState() {
+    super.initState();
+    controller = Get.put(VideoFeedController());
     controller.fetchVideos();
-    final currentUserId = SupabaseAuth.supabase.auth.currentUser?.id ?? "";
     Get.put(CommentController(), permanent: true);
+  }
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final currentUserId = SupabaseAuth.supabase.auth.currentUser?.id ?? "";
     return Scaffold(
       body: Obx(() {
-        if (controller.isLoading.value) {
+        /// Only show the full-screen spinner on the very first load.
+        /// On refresh, keep the existing PageView mounted so its scroll
+        /// position/state isn't torn down and reset back to page 0.
+        if (controller.isLoading.value && controller.videos.isEmpty) {
           return const Center(child: CircularProgressIndicator());
         }
 
@@ -31,6 +53,8 @@ class ForYouVideoScreen extends StatelessWidget {
         }
 
         return PageView.builder(
+          key: const PageStorageKey('for_you_feed'),
+          controller: _pageController,
           scrollDirection: Axis.vertical,
           itemCount: controller.videos.length,
           itemBuilder: (context, index) {
@@ -57,6 +81,20 @@ class ForYouVideoScreen extends StatelessWidget {
                         fontSize: 20,
                         fontWeight: FontWeight.bold,
                       ),
+                    ),
+                  ),
+                ),
+
+                /// Refresh button
+                Positioned(
+                  top: 55,
+                  right: 10,
+                  child: IconButton(
+                    onPressed: () => controller.fetchVideos(),
+                    icon: const Icon(
+                      Icons.refresh,
+                      color: Colors.white,
+                      size: 28,
                     ),
                   ),
                 ),

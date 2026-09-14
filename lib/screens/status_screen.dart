@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:vibely/controller/status_controller.dart';
 import 'package:vibely/models/status.dart';
+import 'package:vibely/screens/profile_screen.dart';
 
 class StatusScreen extends StatelessWidget {
   const StatusScreen({super.key});
@@ -55,14 +56,14 @@ class StatusScreen extends StatelessWidget {
         backgroundColor: const Color(0xFF7C5CFC),
         onPressed: () => showComposeSheet(context, controller),
         child: const Icon(Icons.edit, color: Colors.white),
-      
       ),
-      floatingActionButtonLocation: FloatingActionButtonLocation.miniStartDocked,
+      floatingActionButtonLocation:
+          FloatingActionButtonLocation.miniStartDocked,
     );
   }
 }
 
-/// Opens the compose sheet. 
+/// Opens the compose sheet.
 void showComposeSheet(
   BuildContext context,
   StatusController controller, {
@@ -352,7 +353,7 @@ class _StatusCard extends StatelessWidget {
     await SharePlus.instance.share(ShareParams(text: text));
   }
 
- Future<void> _confirmDelete(BuildContext context) async {
+  Future<void> _confirmDelete(BuildContext context) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -364,14 +365,14 @@ class _StatusCard extends StatelessWidget {
         ),
         actions: [
           TextButton(
-            onPressed: () => Get.back(result: false),   
+            onPressed: () => Get.back(result: false),
             child: Text(
               'Cancel',
               style: GoogleFonts.acme(fontWeight: FontWeight.bold),
             ),
           ),
           TextButton(
-            onPressed: () => Get.back(result: true),    
+            onPressed: () => Get.back(result: true),
             child: const Text('Delete'),
           ),
         ],
@@ -407,27 +408,37 @@ class _StatusCard extends StatelessWidget {
           // ── header row ──
           Row(
             children: [
-              CircleAvatar(
-                radius: 24,
-                backgroundColor: Colors.grey.shade200,
-                backgroundImage: (user?.image != null)
-                    ? NetworkImage(user!.image!)
-                    : null,
-                child: (user?.image == null)
-                    ? const Icon(Icons.person, color: Colors.grey)
-                    : null,
+              GestureDetector(
+                onTap: () {
+                  Get.to(ProfileScreen(userId: user!.uid));
+                },
+                child: CircleAvatar(
+                  radius: 24,
+                  backgroundColor: Colors.grey.shade200,
+                  backgroundImage: (user?.image != null)
+                      ? NetworkImage(user!.image!)
+                      : null,
+                  child: (user?.image == null)
+                      ? const Icon(Icons.person, color: Colors.grey)
+                      : null,
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      user?.name ?? 'Unknown',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 16,
-                        color: Colors.black,
+                    GestureDetector(
+                      onTap: () {
+                        Get.to(ProfileScreen(userId: user!.uid));
+                      },
+                      child: Text(
+                        user?.name ?? 'Unknown',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 16,
+                          color: Colors.black,
+                        ),
                       ),
                     ),
                     const SizedBox(height: 2),

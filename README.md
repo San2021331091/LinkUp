@@ -384,5 +384,5 @@ This project is licensed under the **MIT License**.
 
 ## 📥 Download
 
-- [Download APK file](https://drive.google.com/file/d/1YefgYwjsOd1mS0Qmqe3GNO8c7mJktieI/view?usp=sharing)
+- [Download APK file](https://drive.google.com/file/d/1eamZ8cTCdZACthTr8ue9qf_ecdyEjRKN/view?usp=sharing)
 - [Download AAB file](https://drive.google.com/file/d/1Ap93PFxM82SfbDWL17Pq0L2MzQKgYrcr/view?usp=sharing)

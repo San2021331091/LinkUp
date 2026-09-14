@@ -418,8 +418,8 @@ class _UploadFormState extends State<UploadForm> {
           const SizedBox(height: 14),
           _buildModernField(
             controller: artistSongTextEditingControler,
-            label: "Artist - Song",
-            hint: "e.g. Drake - One Dance",
+            label: "Video Title",
+            hint: "Write Title ",
             icon: Icons.music_note_rounded,
           ),
           const SizedBox(height: 14),
