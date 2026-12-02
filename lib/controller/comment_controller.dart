@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show SupabaseClient;
 import 'package:vibely/models/comment.dart';
 import 'package:vibely/models/user.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
@@ -7,7 +8,7 @@ import 'package:vibely/controller/video_feed_controller.dart';
 import 'package:uuid/uuid.dart';
 
 class CommentController extends GetxController {
-  final supabase = SupabaseAuth.supabase;
+  SupabaseClient? get _client => SupabaseAuth.maybeClient;
 
   /// List of comments for current video
   var comments = <Comment>[].obs;
@@ -20,6 +21,12 @@ class CommentController extends GetxController {
 
   /// Fetch comments for a video and cache users
   Future<void> fetchComments(String videoId) async {
+    final supabase = _client;
+    if (supabase == null) {
+      comments.clear();
+      return;
+    }
+
     try {
       isLoading.value = true;
 
@@ -69,6 +76,9 @@ class CommentController extends GetxController {
       createdAt: DateTime.now(),
     );
 
+    final supabase = _client;
+    if (supabase == null) return;
+
     try {
       // Insert comment into Supabase
       final inserted = await supabase
@@ -101,8 +111,6 @@ class CommentController extends GetxController {
         final videoController = Get.find<VideoFeedController>();
         await videoController.incrementCommentsCount(videoId);
       }
-
-      
     } catch (e) {
       debugPrint("Error adding comment: $e");
     }
@@ -113,6 +121,9 @@ class CommentController extends GetxController {
     required String commentId,
     required String newText,
   }) async {
+    final supabase = _client;
+    if (supabase == null) return;
+
     try {
       await supabase
           .from('comments')
@@ -133,12 +144,28 @@ class CommentController extends GetxController {
   /// Delete comment (only owner)
   Future<void> deleteComment({
     required String commentId,
+    String? videoId,
   }) async {
+    final supabase = _client;
+    if (supabase == null) return;
+
     try {
+      final existingIdx = comments.indexWhere((c) => c.id == commentId);
+      final targetVideoId =
+          videoId ?? (existingIdx != -1 ? comments[existingIdx].videoId : null);
+
       await supabase.from('comments').delete().eq('id', commentId);
 
       comments.removeWhere((c) => c.id == commentId);
       comments.refresh();
+
+      if (targetVideoId != null &&
+          targetVideoId.isNotEmpty &&
+          Get.isRegistered<VideoFeedController>()) {
+        await Get.find<VideoFeedController>().decrementCommentsCount(
+          targetVideoId,
+        );
+      }
     } catch (e) {
       debugPrint("Error deleting comment: $e");
     }

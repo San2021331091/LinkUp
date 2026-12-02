@@ -1,19 +1,30 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:get/get.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:app_links/app_links.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibely/controller/authentication_controller.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/app.dart';
+import 'package:vibely/services/linkup_deep_link_service.dart';
+import 'package:vibely/services/notification_service.dart';
+import 'package:vibely/services/unity_ads_service.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:vibely/screens/home_screen.dart';
+import 'package:vibely/screens/reset_password_screen.dart';
 
 final AppLinks _appLinks = AppLinks();
 
-const String referralCodeKey = 'referral_code';
-
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  try {
+    await Firebase.initializeApp();
+  } catch (e, stack) {
+    debugPrint("Firebase initialization failed: $e");
+    debugPrint(stack.toString());
+  }
 
   try {
     await dotenv.load(fileName: ".env");
@@ -26,6 +37,37 @@ Future<void> main() async {
   } catch (e, stack) {
     debugPrint("🔥 INIT ERROR: $e");
     debugPrint(stack.toString());
+  }
+
+  try {
+    await UnityAdsService.instance.initialize();
+  } catch (e, stack) {
+    debugPrint("Unity Ads initialization failed: $e");
+    debugPrint(stack.toString());
+  }
+
+  if (SupabaseAuth.maybeClient != null) {
+    SupabaseAuth.supabase.auth.onAuthStateChange.listen((state) async {
+      if (state.event == AuthChangeEvent.passwordRecovery) {
+        Get.offAll(() => const ResetPasswordScreen());
+        return;
+      }
+
+      if (state.event != AuthChangeEvent.signedIn || state.session == null) {
+        return;
+      }
+      final provider = state.session!.user.appMetadata['provider'];
+      if (provider == 'google' || provider == 'facebook') {
+        await AuthenticationController.instanceAuth.completeOAuthSignIn();
+      }
+    });
+
+    try {
+      await NotificationService.initialize();
+    } catch (e, stack) {
+      debugPrint("Notification service initialization failed: $e");
+      debugPrint(stack.toString());
+    }
   }
 
   // Handle the link that launched the app
@@ -55,19 +97,5 @@ Future<void> main() async {
 Future<void> _handleDeepLink(Uri uri) async {
   debugPrint("🔗 Incoming deep link: $uri");
 
-  if (uri.pathSegments.length >= 2 &&
-      uri.pathSegments[0] == 'r') {
-    
-    final referralCode = uri.pathSegments[1].trim();
-
-    if (referralCode.isEmpty) {
-      return;
-    }
-
-    final prefs = await SharedPreferences.getInstance();
-
-    await prefs.setString(referralCodeKey, referralCode);
-
-    debugPrint("🎁 Referral code saved: $referralCode");
-  }
+  await LinkUpDeepLinkService.handleProfileUri(uri);
 }

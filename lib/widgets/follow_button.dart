@@ -1,18 +1,24 @@
 import 'package:flutter/material.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:get/get.dart';
+import 'package:vibely/authentication/supabase_auth.dart';
+import 'package:vibely/controller/video_feed_controller.dart';
 
 class FollowButton extends StatefulWidget {
-  final String targetUserId; // The user to follow/unfollow
-  final String currentUserId; // The logged-in user
+  final String targetUserId;
+  final String currentUserId;
   final double width;
   final double height;
+  final bool compact;
+  final bool showFollowerCount;
 
   const FollowButton({
     super.key,
     required this.targetUserId,
     required this.currentUserId,
-    this.width = 80,
-    this.height = 40,
+    this.width = 86,
+    this.height = 32,
+    this.compact = false,
+    this.showFollowerCount = false,
   });
 
   @override
@@ -20,34 +26,58 @@ class FollowButton extends StatefulWidget {
 }
 
 class _FollowButtonState extends State<FollowButton> {
-  bool isFollowing = false;
-  int followersCount = 0;
+  bool _fallbackIsFollowing = false;
+  int _fallbackFollowersCount = 0;
+  bool _fallbackLoading = false;
+
+  bool get _useFeedController => Get.isRegistered<VideoFeedController>();
 
   @override
   void initState() {
     super.initState();
-    _loadFollowStatus();
+    if (!_useFeedController) {
+      _loadFallbackFollowStatus();
+    }
   }
 
-  Future<void> _loadFollowStatus() async {
+  @override
+  void didUpdateWidget(covariant FollowButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_useFeedController && oldWidget.targetUserId != widget.targetUserId) {
+      _loadFallbackFollowStatus();
+    }
+  }
+
+  Future<void> _loadFallbackFollowStatus() async {
+    final client = SupabaseAuth.maybeClient;
+    if (client == null ||
+        widget.currentUserId.isEmpty ||
+        widget.targetUserId.isEmpty) {
+      return;
+    }
+
     try {
-      final currentUser = await Supabase.instance.client
+      final currentUser = await client
           .from('users')
           .select('following')
           .eq('uid', widget.currentUserId)
           .maybeSingle();
 
-      final targetUser = await Supabase.instance.client
+      final targetUser = await client
           .from('users')
           .select('followers_count')
           .eq('uid', widget.targetUserId)
           .maybeSingle();
 
+      if (!mounted) return;
       if (currentUser != null && targetUser != null) {
-        final followingList = List<dynamic>.from(currentUser['following'] ?? []);
+        final followingList = List<dynamic>.from(
+          currentUser['following'] ?? [],
+        );
         setState(() {
-          isFollowing = followingList.contains(widget.targetUserId);
-          followersCount = targetUser['followers_count'] ?? 0;
+          _fallbackIsFollowing = followingList.contains(widget.targetUserId);
+          _fallbackFollowersCount =
+              (targetUser['followers_count'] as int?) ?? 0;
         });
       }
     } catch (e) {
@@ -55,17 +85,22 @@ class _FollowButtonState extends State<FollowButton> {
     }
   }
 
-  Future<void> _toggleFollow() async {
-    try {
-      final usersTable = Supabase.instance.client.from('users');
+  Future<void> _toggleFallbackFollow() async {
+    final client = SupabaseAuth.maybeClient;
+    if (client == null ||
+        _fallbackLoading ||
+        widget.currentUserId.isEmpty ||
+        widget.targetUserId.isEmpty) {
+      return;
+    }
 
-      // 1️⃣ Get current following array of logged-in user
+    setState(() => _fallbackLoading = true);
+    try {
+      final usersTable = client.from('users');
       final currentUser = await usersTable
           .select('following')
           .eq('uid', widget.currentUserId)
           .maybeSingle();
-
-      // 2️⃣ Get target user's followers count
       final targetUser = await usersTable
           .select('followers_count')
           .eq('uid', widget.targetUserId)
@@ -73,68 +108,180 @@ class _FollowButtonState extends State<FollowButton> {
 
       if (currentUser == null || targetUser == null) return;
 
-      List<dynamic> following = List<dynamic>.from(currentUser['following'] ?? []);
-      int updatedFollowersCount = targetUser['followers_count'] ?? 0;
+      final following = List<dynamic>.from(currentUser['following'] ?? []);
+      int updatedFollowersCount = (targetUser['followers_count'] as int?) ?? 0;
 
-      if (isFollowing) {
-        // Unfollow
+      final nextFollowing = !_fallbackIsFollowing;
+      if (nextFollowing) {
+        if (!following.contains(widget.targetUserId)) {
+          following.add(widget.targetUserId);
+        }
+        updatedFollowersCount += 1;
+      } else {
         following.remove(widget.targetUserId);
         if (updatedFollowersCount > 0) updatedFollowersCount -= 1;
-        isFollowing = false;
-      } else {
-        // Follow
-        following.add(widget.targetUserId);
-        updatedFollowersCount += 1;
-        isFollowing = true;
       }
 
-      // 3️⃣ Update current user's following
-      await usersTable.update({'following': following}).eq('uid', widget.currentUserId);
+      await usersTable
+          .update({'following': following})
+          .eq('uid', widget.currentUserId);
+      await usersTable
+          .update({'followers_count': updatedFollowersCount})
+          .eq('uid', widget.targetUserId);
 
-      // 4️⃣ Update target user's followers_count
-      await usersTable.update({'followers_count': updatedFollowersCount}).eq('uid', widget.targetUserId);
-
+      if (!mounted) return;
       setState(() {
-        followersCount = updatedFollowersCount;
+        _fallbackIsFollowing = nextFollowing;
+        _fallbackFollowersCount = updatedFollowersCount;
       });
     } catch (e) {
       debugPrint("Error toggling follow: $e");
+    } finally {
+      if (mounted) setState(() => _fallbackLoading = false);
     }
+  }
+
+  String _formatCount(int v) {
+    if (v >= 1000000) return '${(v / 1000000).toStringAsFixed(1)}M';
+    if (v >= 1000) return '${(v / 1000).toStringAsFixed(1)}K';
+    return '$v';
+  }
+
+  Widget _buildButton({
+    required bool isFollowing,
+    required bool isBusy,
+    required int followersCount,
+    required VoidCallback onTap,
+  }) {
+    if (widget.compact) {
+      return GestureDetector(
+        onTap: isBusy ? null : onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+          width: 24,
+          height: 24,
+          decoration: BoxDecoration(
+            gradient: isFollowing
+                ? null
+                : const LinearGradient(
+                    colors: [Color(0xFF3B82F6), Color(0xFFEC4899)],
+                  ),
+            color: isFollowing ? const Color(0xFF1E293B) : null,
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white, width: 1.5),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.35),
+                blurRadius: 6,
+              ),
+            ],
+          ),
+          child: Center(
+            child: isBusy
+                ? const SizedBox(
+                    width: 11,
+                    height: 11,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.6,
+                      color: Colors.white,
+                    ),
+                  )
+                : Icon(
+                    isFollowing ? Icons.check_rounded : Icons.add_rounded,
+                    color: isFollowing ? const Color(0xFF60A5FA) : Colors.white,
+                    size: 15,
+                  ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        GestureDetector(
+          onTap: isBusy ? null : onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            constraints: BoxConstraints(minWidth: widget.width),
+            height: widget.height,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              gradient: isFollowing
+                  ? null
+                  : const LinearGradient(
+                      colors: [Color(0xFF3B82F6), Color(0xFF8B5CF6)],
+                    ),
+              color: isFollowing ? Colors.white.withValues(alpha: 0.14) : null,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: isFollowing
+                    ? Colors.white.withValues(alpha: 0.25)
+                    : Colors.transparent,
+              ),
+            ),
+            alignment: Alignment.center,
+            child: isBusy
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : Text(
+                    isFollowing ? 'Following' : 'Follow',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+          ),
+        ),
+        if (widget.showFollowerCount) ...[
+          const SizedBox(height: 4),
+          Text(
+            '${_formatCount(followersCount)} followers',
+            style: const TextStyle(
+              color: Colors.white70,
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        GestureDetector(
-          onTap: _toggleFollow,
-          child: Container(
-            width: widget.width,
-            height: widget.height,
-            decoration: BoxDecoration(
-              color: isFollowing ? Colors.grey : Colors.red,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            alignment: Alignment.center,
-            child: Text(
-              isFollowing ? 'Following' : 'Follow',
-              style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 5),
-        Text(
-          '$followersCount followers',
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 12,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-      ],
+    if (_useFeedController) {
+      final feedCtrl = Get.find<VideoFeedController>();
+      return Obx(() {
+        final isFollowing = feedCtrl.isFollowingUser(widget.targetUserId);
+        final isBusy = feedCtrl.followPendingUsers.contains(
+          widget.targetUserId,
+        );
+        final followersCount =
+            feedCtrl.followerCountsCache[widget.targetUserId] ?? 0;
+
+        return _buildButton(
+          isFollowing: isFollowing,
+          isBusy: isBusy,
+          followersCount: followersCount,
+          onTap: () => feedCtrl.toggleFollow(widget.targetUserId),
+        );
+      });
+    }
+
+    return _buildButton(
+      isFollowing: _fallbackIsFollowing,
+      isBusy: _fallbackLoading,
+      followersCount: _fallbackFollowersCount,
+      onTap: _toggleFallbackFollow,
     );
   }
 }

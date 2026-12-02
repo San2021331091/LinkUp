@@ -5,7 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:simple_circular_progress_bar/simple_circular_progress_bar.dart';
+import 'package:vibely/models/audius_track.dart';
 import 'package:vibely/controller/upload_controller.dart';
+import 'package:vibely/services/audius_music_service.dart';
+import 'package:vibely/services/video_audio_editor.dart';
+import 'package:vibely/widgets/audius_track_picker_sheet.dart';
 import 'package:vibely/widgets/instertitial_widget.dart';
 import 'package:vibely/widgets/rewarded_ad_widget.dart';
 import 'package:video_player/video_player.dart';
@@ -28,11 +32,15 @@ class _UploadFormState extends State<UploadForm> {
   VideoPlayerController? playerController;
   bool isVideoInitialized = false;
   bool isMuted = false;
+  bool _isPreparingVideo = false;
+  AudiusTrack? _selectedTrack;
 
   final TextEditingController artistSongTextEditingControler =
       TextEditingController();
   final TextEditingController descriptionTextEditingControler =
       TextEditingController();
+  final AudiusMusicService _audiusMusicService = AudiusMusicService();
+  final VideoAudioEditor _videoAudioEditor = VideoAudioEditor();
 
   final UploadController uploadController = Get.put(UploadController());
 
@@ -49,7 +57,6 @@ class _UploadFormState extends State<UploadForm> {
   void initState() {
     super.initState();
     InterstitialAdWidget.loadAd();
-    RewardedAdWidget.loadAd();
     initializeVideo();
 
     progressNotifier = ValueNotifier(0);
@@ -101,32 +108,79 @@ class _UploadFormState extends State<UploadForm> {
   }
 
   Future<void> _handleUpload() async {
-    if (artistSongTextEditingControler.text.isNotEmpty &&
-        descriptionTextEditingControler.text.isNotEmpty) {
-      await uploadController.saveVideoInformationToSupabaseDatabase(
-        artistSongName: artistSongTextEditingControler.text,
-        descriptionTags: descriptionTextEditingControler.text,
-        videoFilePath: widget.videoPath,
-        context: context,
-      );
-
-      InterstitialAdWidget.showAd();
-      RewardedAdWidget.showAd(() {
-        Get.snackbar(
-          "Reward Granted",
-          "You watched an ad and got a reward!",
-        );
-      });
-    } else {
+    if (_isPreparingVideo || uploadController.isUploading.value) return;
+    final title = artistSongTextEditingControler.text.trim();
+    final description = descriptionTextEditingControler.text.trim();
+    if (title.isEmpty || description.isEmpty) {
       Get.snackbar(
         "Missing Fields",
         "Please enter artist/song and description",
         snackPosition: SnackPosition.BOTTOM,
-        backgroundColor: Colors.white.withOpacity(0.08),
+        backgroundColor: Colors.white.withValues(alpha: 0.08),
         colorText: Colors.white,
         margin: const EdgeInsets.all(16),
         borderRadius: 14,
       );
+      return;
+    }
+
+    File? downloadedTrack;
+    File? editedVideo;
+    try {
+      var finalDescription = description;
+      final selectedTrack = _selectedTrack;
+      if (selectedTrack != null) {
+        setState(() => _isPreparingVideo = true);
+        downloadedTrack = await _audiusMusicService.downloadTrack(
+          selectedTrack,
+        );
+        editedVideo = await _videoAudioEditor.addAudioTrack(
+          videoFile: widget.videoFile,
+          audioFile: downloadedTrack,
+        );
+        finalDescription +=
+            '\n\nMusic: ${selectedTrack.title} by ${selectedTrack.artist} '
+            '(Audius, ${selectedTrack.license}) — ${selectedTrack.attributionUrl}';
+      }
+
+      if (mounted) setState(() => _isPreparingVideo = false);
+      if (!mounted) return;
+      await uploadController.saveVideoInformationToSupabaseDatabase(
+        artistSongName: title,
+        descriptionTags: finalDescription,
+        videoFilePath: editedVideo?.path ?? widget.videoPath,
+        context: context,
+      );
+
+      InterstitialAdWidget.showAd();
+    } catch (error) {
+      Get.snackbar(
+        "Video Editing Failed",
+        error.toString(),
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: Colors.red.shade600,
+        colorText: Colors.white,
+      );
+    } finally {
+      if (mounted) setState(() => _isPreparingVideo = false);
+      for (final file in [downloadedTrack, editedVideo]) {
+        if (file != null && await file.exists()) await file.delete();
+      }
+    }
+  }
+
+  Future<void> _chooseMusic() async {
+    final track = await showModalBottomSheet<AudiusTrack>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF101B33),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => const AudiusTrackPickerSheet(),
+    );
+    if (track != null && mounted) {
+      setState(() => _selectedTrack = track);
     }
   }
 
@@ -143,9 +197,9 @@ class _UploadFormState extends State<UploadForm> {
             height: 44,
             width: 44,
             decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.06),
+              color: Colors.white.withValues(alpha: 0.06),
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: Colors.white.withOpacity(0.10)),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
             ),
             child: const Icon(
               Icons.arrow_back_ios_new_rounded,
@@ -212,7 +266,7 @@ class _UploadFormState extends State<UploadForm> {
                     end: Alignment.bottomCenter,
                     colors: [
                       Colors.transparent,
-                      Colors.black.withOpacity(0.35),
+                      Colors.black.withValues(alpha: 0.35),
                     ],
                     stops: const [0.7, 1.0],
                   ),
@@ -227,7 +281,7 @@ class _UploadFormState extends State<UploadForm> {
                   height: 64,
                   width: 64,
                   decoration: BoxDecoration(
-                    color: Colors.black.withOpacity(0.45),
+                    color: Colors.black.withValues(alpha: 0.45),
                     shape: BoxShape.circle,
                   ),
                   child: const Icon(
@@ -248,7 +302,7 @@ class _UploadFormState extends State<UploadForm> {
                   height: 40,
                   width: 40,
                   decoration: BoxDecoration(
-                    color: Colors.black.withOpacity(0.40),
+                    color: Colors.black.withValues(alpha: 0.40),
                     shape: BoxShape.circle,
                   ),
                   child: Icon(
@@ -267,10 +321,12 @@ class _UploadFormState extends State<UploadForm> {
               bottom: 14,
               left: 14,
               child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
                 decoration: BoxDecoration(
-                  color: Colors.black.withOpacity(0.45),
+                  color: Colors.black.withValues(alpha: 0.45),
                   borderRadius: BorderRadius.circular(30),
                 ),
                 child: Row(
@@ -312,9 +368,9 @@ class _UploadFormState extends State<UploadForm> {
   }) {
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.05),
+        color: Colors.white.withValues(alpha: 0.05),
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.white.withOpacity(0.08)),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
       ),
       child: TextField(
         controller: controller,
@@ -328,7 +384,7 @@ class _UploadFormState extends State<UploadForm> {
         decoration: InputDecoration(
           labelText: label,
           labelStyle: GoogleFonts.poppins(
-            color: Colors.white.withOpacity(0.55),
+            color: Colors.white.withValues(alpha: 0.85),
             fontSize: 14,
           ),
           floatingLabelStyle: GoogleFonts.poppins(
@@ -337,7 +393,7 @@ class _UploadFormState extends State<UploadForm> {
           ),
           hintText: hint,
           hintStyle: GoogleFonts.poppins(
-            color: Colors.white.withOpacity(0.25),
+            color: Colors.white.withValues(alpha: 0.75),
             fontSize: 13,
           ),
           prefixIcon: Container(
@@ -345,8 +401,10 @@ class _UploadFormState extends State<UploadForm> {
             child: Icon(icon, color: const Color(0xFF9C27B0), size: 22),
           ),
           border: InputBorder.none,
-          contentPadding:
-              const EdgeInsets.symmetric(horizontal: 12, vertical: 18),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 18,
+          ),
         ),
       ),
     );
@@ -361,7 +419,7 @@ class _UploadFormState extends State<UploadForm> {
         borderRadius: BorderRadius.circular(18),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF3D5AFE).withOpacity(0.45),
+            color: const Color(0xFF3D5AFE).withValues(alpha: 0.45),
             blurRadius: 24,
             offset: const Offset(0, 10),
           ),
@@ -371,16 +429,21 @@ class _UploadFormState extends State<UploadForm> {
         color: Colors.transparent,
         child: InkWell(
           borderRadius: BorderRadius.circular(18),
-          onTap: _handleUpload,
+          onTap: _isPreparingVideo || uploadController.isUploading.value
+              ? null
+              : _handleUpload,
           child: Center(
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.cloud_upload_rounded,
-                    color: Colors.white, size: 22),
+                const Icon(
+                  Icons.cloud_upload_rounded,
+                  color: Colors.white,
+                  size: 22,
+                ),
                 const SizedBox(width: 10),
                 Text(
-                  "Upload Now",
+                  _isPreparingVideo ? "Adding Music..." : "Upload Now",
                   style: GoogleFonts.poppins(
                     color: Colors.white,
                     fontSize: 17,
@@ -400,9 +463,9 @@ class _UploadFormState extends State<UploadForm> {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.04),
+        color: Colors.white.withValues(alpha: 0.04),
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: Colors.white.withOpacity(0.07)),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.07)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -430,8 +493,92 @@ class _UploadFormState extends State<UploadForm> {
             icon: Icons.tag_rounded,
             maxLines: 3,
           ),
+          const SizedBox(height: 14),
+          _buildMusicPicker(),
           const SizedBox(height: 22),
           _buildUploadButton(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMusicPicker() {
+    final selectedTrack = _selectedTrack;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.05),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.library_music_rounded,
+                color: Color(0xFFB49BFF),
+                size: 21,
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  selectedTrack == null ? 'Add music' : selectedTrack.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.poppins(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (selectedTrack != null)
+                IconButton(
+                  tooltip: 'Remove music',
+                  onPressed: () => setState(() => _selectedTrack = null),
+                  icon: const Icon(Icons.close_rounded, color: Colors.white70),
+                ),
+            ],
+          ),
+          if (selectedTrack != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 30, bottom: 8),
+              child: Text(
+                '${selectedTrack.artist} · ${selectedTrack.license}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.poppins(
+                  color: const Color(0xFFBAC7DF),
+                  fontSize: 11,
+                ),
+              ),
+            ),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: _isPreparingVideo || uploadController.isUploading.value
+                  ? null
+                  : _chooseMusic,
+              icon: Icon(
+                selectedTrack == null
+                    ? Icons.add_rounded
+                    : Icons.swap_horiz_rounded,
+              ),
+              label: Text(
+                selectedTrack == null ? 'Choose Audius track' : 'Change track',
+              ),
+            ),
+          ),
+          Text(
+            'Only reuse-licensed tracks are available; artist credit is added to your post.',
+            style: GoogleFonts.poppins(
+              color: const Color(0xFFBAC7DF),
+              fontSize: 10,
+              height: 1.4,
+            ),
+          ),
         ],
       ),
     );
@@ -442,14 +589,14 @@ class _UploadFormState extends State<UploadForm> {
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
         child: Container(
-          color: Colors.black.withOpacity(0.55),
+          color: Colors.black.withValues(alpha: 0.55),
           child: Center(
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 34),
               decoration: BoxDecoration(
-                color: Colors.white.withOpacity(0.06),
+                color: Colors.white.withValues(alpha: 0.06),
                 borderRadius: BorderRadius.circular(28),
-                border: Border.all(color: Colors.white.withOpacity(0.10)),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -457,13 +604,23 @@ class _UploadFormState extends State<UploadForm> {
                   SimpleCircularProgressBar(
                     progressColors: _accentGradient,
                     size: 150,
-                    backColor: Colors.white.withOpacity(0.08),
+                    backColor: Colors.white.withValues(alpha: 0.08),
                     progressStrokeWidth: 12,
                     backStrokeWidth: 12,
                     valueNotifier: progressNotifier,
                   ),
                   const SizedBox(height: 26),
                   Obx(() {
+                    if (_isPreparingVideo) {
+                      return Text(
+                        "Adding music to video...",
+                        style: GoogleFonts.poppins(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      );
+                    }
                     if (uploadController.uploadProgress.value == 0) {
                       return Text(
                         "Compressing video...",
@@ -487,7 +644,7 @@ class _UploadFormState extends State<UploadForm> {
                   Text(
                     "Please keep the app open",
                     style: GoogleFonts.poppins(
-                      color: Colors.white.withOpacity(0.5),
+                      color: Colors.white.withValues(alpha: 0.8),
                       fontSize: 12,
                     ),
                   ),
@@ -509,44 +666,31 @@ class _UploadFormState extends State<UploadForm> {
     final size = MediaQuery.of(context).size;
 
     return Scaffold(
-      backgroundColor: const Color(0xFF071233),
-      body: Container(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              Color(0xFF1E40AF), // vivid blue
-              Color(0xFF0B2A6B), // deep blue
-              Color(0xFF071233), // near-navy
-            ],
-          ),
-        ),
-        child: SafeArea(
-          child: Stack(
-            children: [
-              SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
-                child: Column(
-                  children: [
-                    _buildHeader(),
-                    const SizedBox(height: 18),
-                    _buildVideoPreview(size),
-                    const SizedBox(height: 22),
-                    _buildUploadForm(size),
-                  ],
-                ),
+      backgroundColor: const Color(0xFF001527),
+      body: SafeArea(
+        child: Stack(
+          children: [
+            SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
+              child: Column(
+                children: [
+                  _buildHeader(),
+                  const SizedBox(height: 18),
+                  _buildVideoPreview(size),
+                  const SizedBox(height: 22),
+                  _buildUploadForm(size),
+                ],
               ),
+            ),
 
-              /// Full-screen blurred progress overlay while uploading
-              Obx(() {
-                if (uploadController.isUploading.value) {
-                  return _buildUploadOverlay();
-                }
-                return const SizedBox.shrink();
-              }),
-            ],
-          ),
+            /// Full-screen blurred progress overlay while uploading
+            Obx(() {
+              if (uploadController.isUploading.value || _isPreparingVideo) {
+                return _buildUploadOverlay();
+              }
+              return const SizedBox.shrink();
+            }),
+          ],
         ),
       ),
     );

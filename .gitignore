@@ -45,13 +45,80 @@ app.*.map.json
 /android/app/release
 /android/key.properties
 /android/app/my-release-keystore.jks
+/android/build/
 
 
 # vscode
 .vscode/
 
-# environment file
+# Environment variables and local configuration
 .env
+.env.*
+!.env.example
+android/local.properties
+android/key.properties
+android/app/google-services.json
+android/app/GoogleService-Info.plist
+**/.env
+**/.env.*
 
+# Signing materials
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.key
+*.pem
+*.p8
+*.p10
+*.csr
+*.der
+*.mobileprovision
+firebase-adminsdk*.json
+**/firebase-adminsdk*.json
 
+# Service account and credential files
+*service-account*.json
+*service_account*.json
+*firebase-adminsdk*.json
+*firebase*credentials*.json
+*credentials*.json
+**/*credential*.json
+**/*secret*.json
 
+# Backend dependencies and generated assets
+backend/node_modules/
+backend/.adminjs/
+backend/dist/
+backend/coverage/
+node_modules/
+dist/
+coverage/
+
+# Package manager and runtime caches
+.npm/
+.yarn/
+.pnpm-store/
+.cache/
+.supabase/.temp/
+.firebase/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+*.bak
+
+migrations/
+supabase/migrations/
+supabase/migrations/**
+leafy-tulumba-d38c23/
+.well-known/
+.well-known/
+.well-known/assetlinks.json
+
+_redirects
+workers/
+new-images/
+config.toml
+supabase/functions/

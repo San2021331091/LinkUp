@@ -7,6 +7,8 @@ import 'package:share_plus/share_plus.dart';
 import 'package:vibely/controller/status_controller.dart';
 import 'package:vibely/models/status.dart';
 import 'package:vibely/screens/profile_screen.dart';
+import 'package:vibely/services/linkup_ai_service.dart';
+import 'package:vibely/widgets/profile_icon.dart';
 
 class StatusScreen extends StatelessWidget {
   const StatusScreen({super.key});
@@ -16,8 +18,9 @@ class StatusScreen extends StatelessWidget {
     final controller = Get.put(StatusController());
 
     return Scaffold(
+      backgroundColor: const Color(0xFF081226),
       appBar: AppBar(
-        backgroundColor: Colors.blueAccent,
+        backgroundColor: const Color(0xFF081226),
         elevation: 0,
         centerTitle: false,
         title: Text(
@@ -34,7 +37,35 @@ class StatusScreen extends StatelessWidget {
           return const Center(child: CircularProgressIndicator());
         }
         if (controller.statuses.isEmpty) {
-          return const Center(child: Text('No statuses yet'));
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.forum_outlined,
+                  color: Colors.white.withValues(alpha: 0.55),
+                  size: 42,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'No statuses yet',
+                  style: GoogleFonts.poppins(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Share a thought or image with your community.',
+                  style: GoogleFonts.poppins(
+                    color: const Color(0xFFB9C5DA),
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+            ),
+          );
         }
         return RefreshIndicator(
           onRefresh: controller.fetchStatuses,
@@ -64,20 +95,24 @@ class StatusScreen extends StatelessWidget {
 }
 
 /// Opens the compose sheet.
-void showComposeSheet(
+Future<void> showComposeSheet(
   BuildContext context,
   StatusController controller, {
   StatusModel? editStatus,
-}) {
-  showModalBottomSheet(
+  File? initialImage,
+}) async {
+  await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.white,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
     ),
-    builder: (_) =>
-        _ComposeSheet(controller: controller, editStatus: editStatus),
+    builder: (_) => _ComposeSheet(
+      controller: controller,
+      editStatus: editStatus,
+      initialImage: initialImage,
+    ),
   );
 }
 
@@ -85,7 +120,12 @@ void showComposeSheet(
 class _ComposeSheet extends StatefulWidget {
   final StatusController controller;
   final StatusModel? editStatus;
-  const _ComposeSheet({required this.controller, this.editStatus});
+  final File? initialImage;
+  const _ComposeSheet({
+    required this.controller,
+    this.editStatus,
+    this.initialImage,
+  });
 
   @override
   State<_ComposeSheet> createState() => _ComposeSheetState();
@@ -93,16 +133,24 @@ class _ComposeSheet extends StatefulWidget {
 
 class _ComposeSheetState extends State<_ComposeSheet> {
   late final TextEditingController _contentCtrl;
+  final TextEditingController _statusPromptCtrl = TextEditingController();
+  final TextEditingController _imagePromptCtrl = TextEditingController();
+  final LinkUpAIService _aiService = LinkUpAIService();
   final _picker = ImagePicker();
   File? _pickedImage;
   String? _existingImageUrl; // kept image from the edited status
   bool _isPosting = false;
+  bool _isGeneratingStatus = false;
+  bool _isGeneratingImage = false;
+  bool _showStatusPrompt = false;
+  bool _showImagePrompt = false;
 
   bool get _isEditing => widget.editStatus != null;
 
   @override
   void initState() {
     super.initState();
+    _pickedImage = widget.initialImage;
     _contentCtrl = TextEditingController(
       text: widget.editStatus?.content ?? '',
     );
@@ -112,6 +160,8 @@ class _ComposeSheetState extends State<_ComposeSheet> {
   @override
   void dispose() {
     _contentCtrl.dispose();
+    _statusPromptCtrl.dispose();
+    _imagePromptCtrl.dispose();
     super.dispose();
   }
 
@@ -128,7 +178,181 @@ class _ComposeSheetState extends State<_ComposeSheet> {
     }
   }
 
+  Future<void> _writeStatusWithAI() async {
+    if (_isGeneratingStatus || _isGeneratingImage || _isPosting) return;
+    final direction = _statusPromptCtrl.text.trim();
+    if (direction.isEmpty) {
+      setState(() {
+        _showStatusPrompt = true;
+        _showImagePrompt = false;
+      });
+      return;
+    }
+
+    setState(() => _isGeneratingStatus = true);
+    try {
+      final existingDraft = _contentCtrl.text.trim();
+      final instructions = StringBuffer()
+        ..writeln('Write one short social media status for LinkUp.')
+        ..writeln('Keep it under 280 characters.')
+        ..writeln('Return only the status text, without quotes or explanation.')
+        ..writeln('User direction: $direction');
+      if (existingDraft.isNotEmpty) {
+        instructions.writeln('Existing draft to improve: $existingDraft');
+      }
+
+      final draft = await _aiService.chat([
+        {'role': 'user', 'content': instructions.toString()},
+      ]);
+      if (!mounted) return;
+      _contentCtrl.value = TextEditingValue(
+        text: draft,
+        selection: TextSelection.collapsed(offset: draft.length),
+      );
+      _statusPromptCtrl.clear();
+      setState(() => _showStatusPrompt = false);
+      Get.snackbar(
+        'AI draft ready',
+        'Review or edit it before posting.',
+        snackPosition: SnackPosition.BOTTOM,
+      );
+    } catch (error) {
+      if (mounted) {
+        Get.snackbar(
+          'Could not create status',
+          error.toString(),
+          snackPosition: SnackPosition.BOTTOM,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isGeneratingStatus = false);
+    }
+  }
+
+  void _toggleStatusPrompt() {
+    setState(() {
+      _showStatusPrompt = !_showStatusPrompt;
+      if (_showStatusPrompt) _showImagePrompt = false;
+    });
+  }
+
+  void _toggleImagePrompt() {
+    setState(() {
+      _showImagePrompt = !_showImagePrompt;
+      if (_showImagePrompt) _showStatusPrompt = false;
+    });
+  }
+
+  Widget _buildInlinePrompt({
+    required TextEditingController controller,
+    required String hint,
+    required String actionLabel,
+    required bool isBusy,
+    required VoidCallback onCancel,
+    required VoidCallback onSubmit,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: controller,
+            autofocus: true,
+            minLines: 1,
+            maxLines: 3,
+            textCapitalization: TextCapitalization.sentences,
+            style: const TextStyle(color: Colors.black87),
+            decoration: InputDecoration(
+              hintText: hint,
+              filled: true,
+              fillColor: Colors.grey.shade100,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide.none,
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton(
+                onPressed: isBusy ? null : onCancel,
+                child: const Text('Cancel'),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                onPressed: isBusy ? null : onSubmit,
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF7C5CFC),
+                  foregroundColor: Colors.white,
+                ),
+                icon: isBusy
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.auto_awesome, size: 18),
+                label: Text(actionLabel),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _generateStatusImageWithAI() async {
+    if (_isGeneratingStatus || _isGeneratingImage || _isPosting) return;
+    final prompt = _imagePromptCtrl.text.trim();
+    if (prompt.isEmpty) {
+      setState(() {
+        _showImagePrompt = true;
+        _showStatusPrompt = false;
+      });
+      return;
+    }
+
+    setState(() => _isGeneratingImage = true);
+    try {
+      final generated = await _aiService.generateImage(prompt);
+      final file = File(
+        '${Directory.systemTemp.path}${Platform.pathSeparator}'
+        'linkup_status_${DateTime.now().microsecondsSinceEpoch}.${generated.fileExtension}',
+      );
+      await file.writeAsBytes(generated.bytes, flush: true);
+      if (!mounted) return;
+      setState(() {
+        _pickedImage = file;
+        _existingImageUrl = null;
+        _showImagePrompt = false;
+      });
+      _imagePromptCtrl.clear();
+      Get.snackbar(
+        'Image ready',
+        'Review it below before posting your status.',
+        snackPosition: SnackPosition.BOTTOM,
+      );
+    } catch (error) {
+      if (mounted) {
+        Get.snackbar(
+          'Could not create image',
+          error.toString(),
+          snackPosition: SnackPosition.BOTTOM,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isGeneratingImage = false);
+    }
+  }
+
   Future<void> _submit() async {
+    if (_isPosting || _isGeneratingStatus || _isGeneratingImage) return;
     final content = _contentCtrl.text.trim();
     final hasAnyImage =
         _pickedImage != null ||
@@ -148,27 +372,30 @@ class _ComposeSheetState extends State<_ComposeSheet> {
     if (_pickedImage != null) {
       imageUrl = await widget.controller.uploadToImgbb(_pickedImage!);
       if (imageUrl == null) {
-        setState(() => _isPosting = false);
+        if (mounted) setState(() => _isPosting = false);
         return;
       }
     }
+    if (!mounted) return;
 
-    if (_isEditing) {
-      await widget.controller.updateStatus(
-        statusId: widget.editStatus!.id,
-        content: content.isEmpty ? null : content,
-        imageUrl: imageUrl,
-      );
-    } else {
-      await widget.controller.createStatus(
-        content: content.isEmpty ? null : content,
-        imageUrl: imageUrl,
-      );
+    final saved = _isEditing
+        ? await widget.controller.updateStatus(
+            statusId: widget.editStatus!.id,
+            content: content.isEmpty ? null : content,
+            imageUrl: imageUrl,
+          )
+        : await widget.controller.createStatus(
+            content: content.isEmpty ? null : content,
+            imageUrl: imageUrl,
+          );
+    if (!saved) {
+      if (mounted) setState(() => _isPosting = false);
+      return;
     }
 
     if (mounted) {
       setState(() => _isPosting = false);
-      Get.back();
+      Navigator.of(context).pop();
     }
   }
 
@@ -179,141 +406,232 @@ class _ComposeSheetState extends State<_ComposeSheet> {
         _pickedImage != null ||
         (_existingImageUrl != null && _existingImageUrl!.isNotEmpty);
 
-    return Padding(
-      padding: EdgeInsets.only(
-        left: 16,
-        right: 16,
-        top: 16,
-        bottom: bottomInset + 16,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Center(
-            child: Container(
-              width: 40,
-              height: 4,
-              margin: const EdgeInsets.only(bottom: 16),
-              decoration: BoxDecoration(
-                color: Colors.grey.shade300,
-                borderRadius: BorderRadius.circular(2),
+    return SingleChildScrollView(
+      child: Padding(
+        padding: EdgeInsets.only(
+          left: 16,
+          right: 16,
+          top: 16,
+          bottom: bottomInset + 16,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 16),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade300,
+                  borderRadius: BorderRadius.circular(2),
+                ),
               ),
             ),
-          ),
-          Text(
-            _isEditing ? 'Edit Status' : 'New Status',
-            style: const TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-              color: Colors.black,
-            ),
-          ),
-          const SizedBox(height: 12),
-
-          // ── content field ──
-          TextField(
-            controller: _contentCtrl,
-            maxLines: 4,
-            minLines: 3,
-            textCapitalization: TextCapitalization.sentences,
-            style: const TextStyle(color: Colors.black87, fontSize: 16),
-            decoration: InputDecoration(
-              hintText: "What's on your mind?",
-              hintStyle: TextStyle(color: Colors.grey.shade500),
-              filled: true,
-              fillColor: Colors.grey.shade100,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide.none,
+            Text(
+              _isEditing ? 'Edit Status' : 'New Status',
+              style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: Colors.black,
               ),
-            ),
-          ),
-          const SizedBox(height: 12),
-
-          // ── image preview / picker ──
-          if (showImage) ...[
-            Stack(
-              children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: _pickedImage != null
-                      ? Image.file(
-                          _pickedImage!,
-                          width: double.infinity,
-                          height: 180,
-                          fit: BoxFit.cover,
-                        )
-                      : Image.network(
-                          _existingImageUrl!,
-                          width: double.infinity,
-                          height: 180,
-                          fit: BoxFit.cover,
-                        ),
-                ),
-                Positioned(
-                  top: 8,
-                  right: 8,
-                  child: GestureDetector(
-                    onTap: () => setState(() {
-                      _pickedImage = null;
-                      _existingImageUrl = null;
-                    }),
-                    child: const CircleAvatar(
-                      radius: 14,
-                      backgroundColor: Colors.black54,
-                      child: Icon(Icons.close, size: 16, color: Colors.white),
-                    ),
-                  ),
-                ),
-              ],
             ),
             const SizedBox(height: 12),
-          ] else
+
+            // ── content field ──
             OutlinedButton.icon(
-              onPressed: _pickImage,
-              icon: const Icon(Icons.image_outlined),
+              onPressed: _isGeneratingStatus || _isGeneratingImage || _isPosting
+                  ? null
+                  : _toggleStatusPrompt,
+              icon: _isGeneratingStatus
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.auto_awesome),
+              label: Text(
+                _isGeneratingStatus
+                    ? 'Writing status…'
+                    : 'Write with Linkup AI',
+              ),
               style: OutlinedButton.styleFrom(
                 foregroundColor: const Color(0xFF7C5CFC),
-                minimumSize: const Size(double.infinity, 48),
-                side: BorderSide(color: Colors.grey.shade300),
+                minimumSize: const Size(double.infinity, 44),
+                side: BorderSide(color: Colors.deepPurple.shade100),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
                 ),
               ),
-              label: const Text('Add image'),
             ),
-
-          const SizedBox(height: 16),
-
-          // ── submit button ──
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              onPressed: _isPosting ? null : _submit,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF7C5CFC),
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(
+            const SizedBox(height: 10),
+            if (_showStatusPrompt)
+              _buildInlinePrompt(
+                controller: _statusPromptCtrl,
+                hint: 'What should your status be about?',
+                actionLabel: _isGeneratingStatus ? 'Writing…' : 'Write status',
+                isBusy: _isGeneratingStatus,
+                onCancel: () => setState(() {
+                  _showStatusPrompt = false;
+                  _statusPromptCtrl.clear();
+                }),
+                onSubmit: _writeStatusWithAI,
+              ),
+            TextField(
+              controller: _contentCtrl,
+              maxLines: 4,
+              minLines: 3,
+              enabled: !_isGeneratingStatus && !_isGeneratingImage,
+              textCapitalization: TextCapitalization.sentences,
+              style: const TextStyle(color: Colors.black87, fontSize: 16),
+              decoration: InputDecoration(
+                hintText: "What's on your mind?",
+                hintStyle: TextStyle(color: Colors.grey.shade500),
+                filled: true,
+                fillColor: Colors.grey.shade100,
+                border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
                 ),
               ),
-              child: _isPosting
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
+            ),
+            const SizedBox(height: 12),
+
+            // ── image preview / picker ──
+            if (showImage) ...[
+              Stack(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: _pickedImage != null
+                        ? Image.file(
+                            _pickedImage!,
+                            width: double.infinity,
+                            height: 180,
+                            fit: BoxFit.cover,
+                          )
+                        : Image.network(
+                            _existingImageUrl!,
+                            width: double.infinity,
+                            height: 180,
+                            fit: BoxFit.cover,
+                          ),
+                  ),
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: GestureDetector(
+                      onTap: () => setState(() {
+                        _pickedImage = null;
+                        _existingImageUrl = null;
+                      }),
+                      child: const CircleAvatar(
+                        radius: 14,
+                        backgroundColor: Colors.black54,
+                        child: Icon(Icons.close, size: 16, color: Colors.white),
                       ),
-                    )
-                  : Text(
-                      _isEditing ? 'Save' : 'Post',
-                      style: const TextStyle(color: Colors.white, fontSize: 16),
                     ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+            ] else
+              OutlinedButton.icon(
+                onPressed:
+                    _isGeneratingStatus || _isGeneratingImage || _isPosting
+                    ? null
+                    : _pickImage,
+                icon: const Icon(Icons.image_outlined),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFF7C5CFC),
+                  minimumSize: const Size(double.infinity, 48),
+                  side: BorderSide(color: Colors.grey.shade300),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                label: const Text('Add image'),
+              ),
+
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _isGeneratingStatus || _isGeneratingImage || _isPosting
+                  ? null
+                  : _toggleImagePrompt,
+              icon: _isGeneratingImage
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.auto_awesome),
+              label: Text(
+                _showImagePrompt
+                    ? 'Hide image prompt'
+                    : 'Generate image with LinkUp AI',
+              ),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: const Color(0xFF7C5CFC),
+                minimumSize: const Size(double.infinity, 44),
+                side: BorderSide(color: Colors.deepPurple.shade100),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
             ),
-          ),
-        ],
+            if (_showImagePrompt)
+              _buildInlinePrompt(
+                controller: _imagePromptCtrl,
+                hint: 'Describe the image you want to create',
+                actionLabel: _isGeneratingImage
+                    ? 'Creating image…'
+                    : 'Create image',
+                isBusy: _isGeneratingImage,
+                onCancel: () => setState(() {
+                  _showImagePrompt = false;
+                  _imagePromptCtrl.clear();
+                }),
+                onSubmit: _generateStatusImageWithAI,
+              ),
+
+            const SizedBox(height: 16),
+
+            // ── submit button ──
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed:
+                    _isPosting || _isGeneratingStatus || _isGeneratingImage
+                    ? null
+                    : _submit,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF7C5CFC),
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                child: _isPosting
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : Text(
+                        _isEditing ? 'Save' : 'Post',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                        ),
+                      ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -358,7 +676,7 @@ class _StatusCard extends StatelessWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete status?'),
-        backgroundColor: Colors.blueGrey,
+        backgroundColor: const Color(0xFF172443),
         content: Text(
           'This action cannot be undone.',
           style: GoogleFonts.poppins(),
@@ -389,16 +707,17 @@ class _StatusCard extends StatelessWidget {
     final isOwner = status.userId == controller.currentUserId;
 
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
+        color: const Color(0xFF101B33),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.04),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
+            color: Colors.black.withValues(alpha: 0.18),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
           ),
         ],
       ),
@@ -408,21 +727,7 @@ class _StatusCard extends StatelessWidget {
           // ── header row ──
           Row(
             children: [
-              GestureDetector(
-                onTap: () {
-                  Get.to(ProfileScreen(userId: user!.uid));
-                },
-                child: CircleAvatar(
-                  radius: 24,
-                  backgroundColor: Colors.grey.shade200,
-                  backgroundImage: (user?.image != null)
-                      ? NetworkImage(user!.image!)
-                      : null,
-                  child: (user?.image == null)
-                      ? const Icon(Icons.person, color: Colors.grey)
-                      : null,
-                ),
-              ),
+              ProfileIcon(userId: status.userId, size: 48, showBorder: true),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -430,14 +735,14 @@ class _StatusCard extends StatelessWidget {
                   children: [
                     GestureDetector(
                       onTap: () {
-                        Get.to(ProfileScreen(userId: user!.uid));
+                        Get.to(() => ProfileScreen(userId: status.userId));
                       },
                       child: Text(
                         user?.name ?? 'Unknown',
                         style: const TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 16,
-                          color: Colors.black,
+                          color: Colors.white,
                         ),
                       ),
                     ),
@@ -445,7 +750,7 @@ class _StatusCard extends StatelessWidget {
                     Text(
                       _timeAgo(status.createdAt),
                       style: TextStyle(
-                        color: Colors.grey.shade500,
+                        color: const Color(0xFFB9C5DA),
                         fontSize: 13,
                       ),
                     ),
@@ -455,9 +760,9 @@ class _StatusCard extends StatelessWidget {
 
               // ── edit/delete menu: always visible, disabled for non-owners ──
               PopupMenuButton<String>(
-                icon: Icon(Icons.more_vert, color: Colors.grey.shade600),
-                color: Colors.blue,
-                surfaceTintColor: Colors.blue,
+                icon: const Icon(Icons.more_vert, color: Colors.white70),
+                color: const Color(0xFF172443),
+                surfaceTintColor: const Color(0xFF172443),
                 enabled:
                     isOwner, // whole button greys out & is untappable for others
                 onSelected: (value) {
@@ -521,7 +826,7 @@ class _StatusCard extends StatelessWidget {
               style: const TextStyle(
                 fontSize: 16,
                 height: 1.5,
-                color: Colors.black87,
+                color: Colors.white,
               ),
             ),
           ],
@@ -577,10 +882,10 @@ class _ActionIcon extends StatelessWidget {
       onTap: onTap,
       child: Row(
         children: [
-          Icon(icon, color: Colors.grey.shade600, size: 22),
+          Icon(icon, color: const Color(0xFFCAD5E7), size: 22),
           if (count > 0) ...[
             const SizedBox(width: 4),
-            Text('$count', style: TextStyle(color: Colors.grey.shade600)),
+            Text('$count', style: const TextStyle(color: Color(0xFFCAD5E7))),
           ],
         ],
       ),

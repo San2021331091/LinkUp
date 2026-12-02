@@ -1,9 +1,18 @@
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter/foundation.dart';
+import 'package:vibely/services/notification_service.dart';
 
 class SupabaseAuth {
   static late final SupabaseClient supabase;
+  static bool _isInitialized = false;
+
+  static SupabaseClient? get maybeClient => _isInitialized ? supabase : null;
+
+  static String get currentUserId =>
+      _isInitialized ? (supabase.auth.currentUser?.id ?? "") : "";
+
+  static const String authRedirectUrl = 'linkup://auth-callback/';
 
   /// Initialize Supabase once at app start
   static Future<void> initialize() async {
@@ -22,6 +31,7 @@ class SupabaseAuth {
     );
 
     supabase = Supabase.instance.client;
+    _isInitialized = true;
     debugPrint("Supabase initialized successfully!");
   }
 
@@ -42,8 +52,23 @@ class SupabaseAuth {
         email: email, password: password);
   }
 
+  static Future<bool> signInWithProvider(OAuthProvider provider) async {
+    return supabase.auth.signInWithOAuth(
+      provider,
+      redirectTo: authRedirectUrl,
+    );
+  }
+
+  static Future<void> sendPasswordResetEmail(String email) async {
+    await supabase.auth.resetPasswordForEmail(
+      email.trim(),
+      redirectTo: authRedirectUrl,
+    );
+  }
+
   static Future<void> signOut() async {
     try {
+      await NotificationService.unregisterCurrentDeviceToken();
       await supabase.auth.signOut();
       debugPrint("User signed out successfully!");
     } catch (e) {

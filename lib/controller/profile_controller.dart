@@ -69,6 +69,34 @@ class ProfileController extends GetxController {
     }
   }
 
+  Future<void> updateOwnVideo({
+    required String videoId,
+    required String title,
+    required String description,
+    required DateTime createdAt,
+  }) async {
+    await SupabaseAuth.supabase.rpc(
+      'update_own_video',
+      params: {
+        'p_video_id': videoId,
+        'p_title': title.trim(),
+        'p_description': description.trim(),
+        'p_created_at': createdAt.toUtc().toIso8601String(),
+      },
+    );
+    await fetchVideos();
+    calculateLikes();
+  }
+
+  Future<void> deleteOwnVideo(String videoId) async {
+    await SupabaseAuth.supabase.rpc(
+      'delete_own_video',
+      params: {'p_video_id': videoId},
+    );
+    await fetchVideos();
+    calculateLikes();
+  }
+
   /// CALCULATE TOTAL LIKES
   void calculateLikes() {
     int total = 0;
@@ -93,14 +121,17 @@ class ProfileController extends GetxController {
     required String youtube,
   }) async {
     try {
-      await SupabaseAuth.supabase.from("users").update({
-        "name": name,
-        "image": image,
-        "facebook": facebook,
-        "instagram": instagram,
-        "twitter": twitter,
-        "youtube": youtube,
-      }).eq("uid", userId);
+      await SupabaseAuth.supabase
+          .from("users")
+          .update({
+            "name": name,
+            "image": image,
+            "facebook": facebook,
+            "instagram": instagram,
+            "twitter": twitter,
+            "youtube": youtube,
+          })
+          .eq("uid", userId);
 
       await fetchUser();
       calculateFollowers();

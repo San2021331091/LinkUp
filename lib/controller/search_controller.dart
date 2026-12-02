@@ -1,10 +1,11 @@
 import 'package:get/get.dart';
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show SupabaseClient;
 import 'package:vibely/models/user.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 
 class SearchControllerX extends GetxController {
-  final supabase = SupabaseAuth.supabase;
+  SupabaseClient? get _supabase => SupabaseAuth.maybeClient;
 
   RxList<User> users = <User>[].obs;
   RxBool isLoading = false.obs;
@@ -15,6 +16,9 @@ class SearchControllerX extends GetxController {
       users.clear();
       return;
     }
+
+    final supabase = _supabase;
+    if (supabase == null) return;
 
     try {
       isLoading.value = true;

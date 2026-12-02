@@ -9,9 +9,9 @@ class MyApp extends StatelessWidget {
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
     colors: [
-        Color(0xFF1E3A8A), // Deep blue
-    Color(0xFF3B82F6), // Bright blue
-    Color(0xFF8B5CF6), // Purple
+      Color(0xFF1E3A8A), // Deep blue
+      Color(0xFF3B82F6), // Bright blue
+      Color(0xFF8B5CF6), // Purple
     ],
     stops: [0.0, 0.55, 1.0],
   );
@@ -25,10 +25,26 @@ class MyApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final baseTheme = ThemeData.dark();
+
     return GetMaterialApp(
       title: 'LinkUp',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData.dark().copyWith(
+      theme: baseTheme.copyWith(
+        colorScheme: baseTheme.colorScheme.copyWith(
+          primary: const Color(0xFF93C5FD),
+          onSurface: Colors.white,
+          onSurfaceVariant: const Color(0xFFE2E8F0),
+        ),
+        textTheme: baseTheme.textTheme.apply(
+          bodyColor: Colors.white,
+          displayColor: Colors.white,
+        ),
+        inputDecorationTheme: const InputDecorationTheme(
+          labelStyle: TextStyle(color: Color(0xFFE2E8F0)),
+          hintStyle: TextStyle(color: Color(0xFFD1D5DB)),
+          floatingLabelStyle: TextStyle(color: Color(0xFFBFDBFE)),
+        ),
         scaffoldBackgroundColor: Colors.transparent,
         appBarTheme: const AppBarTheme(
           backgroundColor: Colors.transparent,
@@ -40,9 +56,7 @@ class MyApp extends StatelessWidget {
         return AnnotatedRegion<SystemUiOverlayStyle>(
           value: _systemUiStyle,
           child: DecoratedBox(
-            decoration: const BoxDecoration(
-              gradient: _backgroundGradient,
-            ),
+            decoration: const BoxDecoration(gradient: _backgroundGradient),
             child: child ?? const SizedBox.shrink(),
           ),
         );

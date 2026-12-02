@@ -5,6 +5,7 @@ import 'package:get/get.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:vibely/authentication/supabase_auth.dart' show SupabaseAuth;
 import 'package:vibely/models/status.dart';
+import 'package:vibely/services/account_moderation_service.dart';
 
 class StatusController extends GetxController {
   SupabaseClient get _supabase => SupabaseAuth.supabase;
@@ -32,8 +33,9 @@ class StatusController extends GetxController {
           .select('*, users(uid, name, image)')
           .order('created_at', ascending: false);
 
-      statuses.value =
-          (data as List).map((e) => StatusModel.fromMap(e)).toList();
+      statuses.value = (data as List)
+          .map((e) => StatusModel.fromMap(e))
+          .toList();
     } catch (e) {
       Get.snackbar('Error', 'Failed to load statuses: $e');
     } finally {
@@ -85,31 +87,34 @@ class StatusController extends GetxController {
     }
   }
 
-  Future<void> createStatus({String? content, String? imageUrl}) async {
+  Future<bool> createStatus({String? content, String? imageUrl}) async {
     final user = _supabase.auth.currentUser;
     if (user == null) {
       Get.snackbar('Error', 'You must be logged in');
-      return;
+      return false;
     }
     final hasText = content != null && content.trim().isNotEmpty;
     final hasImage = imageUrl != null && imageUrl.isNotEmpty;
     if (!hasText && !hasImage) {
       Get.snackbar('Error', 'Status cannot be empty');
-      return;
+      return false;
     }
     try {
+      await AccountModerationService.ensureCurrentUserCanPost();
       await _supabase.from('statuses').insert({
         'user_id': user.id,
         'content': content,
         'image_url': imageUrl,
       });
       await fetchStatuses();
+      return true;
     } catch (e) {
       Get.snackbar('Error', 'Failed to post status: $e');
+      return false;
     }
   }
 
-  Future<void> updateStatus({
+  Future<bool> updateStatus({
     required String statusId,
     String? content,
     String? imageUrl,
@@ -118,17 +123,22 @@ class StatusController extends GetxController {
     final hasImage = imageUrl != null && imageUrl.isNotEmpty;
     if (!hasText && !hasImage) {
       Get.snackbar('Error', 'Status cannot be empty');
-      return;
+      return false;
     }
     try {
-      await _supabase.from('statuses').update({
-        'content': content,
-        'image_url': imageUrl,
-        'updated_at': DateTime.now().toIso8601String(),
-      }).eq('id', statusId);
+      await _supabase
+          .from('statuses')
+          .update({
+            'content': content,
+            'image_url': imageUrl,
+            'updated_at': DateTime.now().toIso8601String(),
+          })
+          .eq('id', statusId);
       await fetchStatuses();
+      return true;
     } catch (e) {
       Get.snackbar('Error', 'Failed to update status: $e');
+      return false;
     }
   }
 

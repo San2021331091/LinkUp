@@ -1,7 +1,4 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:get/get.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
@@ -9,8 +6,12 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/controller/profile_controller.dart';
+import 'package:vibely/screens/admin_panel_screen.dart';
+import 'package:vibely/screens/embedded_web_page_screen.dart';
+import 'package:vibely/services/linkup_deep_link_service.dart';
 import 'package:vibely/utils/url_opener.dart';
 import 'package:vibely/widgets/video_player_item.dart';
+import 'package:vibely/widgets/video_post_edit_dialog.dart';
 
 class ProfileScreen extends StatefulWidget {
   final String userId;
@@ -25,8 +26,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
   late ProfileController controller;
   late final String currentUserId;
 
-  // referral domain.
-  static String referralDomain = dotenv.env['NETLIFY_URL']!;
+  static String get _profileLinkBaseUrl {
+    final configured = dotenv.isInitialized
+        ? (dotenv.env['NETLIFY_URL'] ?? '').trim()
+        : '';
+    return configured.replaceFirst(RegExp(r'/+$'), '');
+  }
 
   @override
   void initState() {
@@ -50,301 +55,91 @@ class _ProfileScreenState extends State<ProfileScreen> {
     super.dispose();
   }
 
-  // ============================================================
-  // REFERRAL SYSTEM
-  // ============================================================
-  String _generateReferralCode(String userId) {
-    if (userId.isEmpty) {
-      return '';
-    }
+  String _getProfileLink(String userId) => LinkUpDeepLinkService.profileUri(
+    userId: userId,
+    baseUrl: _profileLinkBaseUrl,
+  ).toString();
 
-    final bytes = utf8.encode(userId);
-
-    final encoded = base64UrlEncode(
-      bytes,
-    ).replaceAll('=', '').replaceAll('-', '').replaceAll('_', '').toUpperCase();
-
-    if (encoded.length <= 10) {
-      return encoded;
-    }
-
-    return encoded.substring(0, 10);
+  Future<void> _shareProfile() async {
+    final name = controller.user.value?.name?.trim();
+    final displayName = name == null || name.isEmpty ? 'this' : name;
+    final appLink = LinkUpDeepLinkService.profileUri(
+      userId: widget.userId,
+    ).toString();
+    final webLink = _getProfileLink(widget.userId);
+    await SharePlus.instance.share(
+      ShareParams(
+        text:
+            'View $displayName profile on LinkUp.\n\n'
+            'Open in LinkUp: $appLink\n'
+            'Browser link: $webLink',
+      ),
+    );
   }
 
-  /// Generates the referral URL.
-  String _getReferralLink(String userId) {
-    final code = _generateReferralCode(userId);
-
-    return '$referralDomain/r/$code';
-  }
-
-  /// Share referral link.
-  Future<void> _shareReferral() async {
-    if (currentUserId.isEmpty) {
-      Get.snackbar(
-        'Error',
-        'You must be logged in to share a referral.',
-        snackPosition: SnackPosition.BOTTOM,
-      );
+  Future<void> _editOwnVideo({
+    required String videoId,
+    required String title,
+    required String description,
+    required DateTime? createdAt,
+  }) async {
+    if (currentUserId.isEmpty || currentUserId != widget.userId) return;
+    final result = await showDialog<VideoPostEditResult>(
+      context: context,
+      builder: (_) => VideoPostEditDialog(
+        title: title,
+        description: description,
+        createdAt: createdAt?.toLocal() ?? DateTime.now(),
+      ),
+    );
+    if (result == null || !mounted) return;
+    if (result.title.isEmpty) {
+      Get.snackbar('Edit failed', 'Video title cannot be empty.');
       return;
     }
-
-    final code = _generateReferralCode(currentUserId);
-    final referralLink = _getReferralLink(currentUserId);
-
-    await Share.share(
-      'Join me on Vibely! 🎉\n\n'
-      'Create your Vibely account using my referral link:\n\n'
-      '$referralLink\n\n'
-      'Referral code: $code',
-      subject: 'Join me on Vibely',
-    );
-  }
-
-  /// Copy referral code.
-  Future<void> _copyReferralCode() async {
-    if (currentUserId.isEmpty) return;
-
-    final code = _generateReferralCode(currentUserId);
-
-    await Clipboard.setData(ClipboardData(text: code));
-
-    Get.snackbar(
-      'Copied!',
-      'Your referral code has been copied.',
-      snackPosition: SnackPosition.BOTTOM,
-      duration: const Duration(seconds: 2),
-    );
-  }
-
-  /// Copy complete referral link.
-  Future<void> _copyReferralLink() async {
-    if (currentUserId.isEmpty) return;
-
-    final link = _getReferralLink(currentUserId);
-
-    await Clipboard.setData(ClipboardData(text: link));
-
-    Get.snackbar(
-      'Copied!',
-      'Referral link copied.',
-      snackPosition: SnackPosition.BOTTOM,
-      duration: const Duration(seconds: 2),
-    );
-  }
-
-  /// Referral section shown only on the current user's profile.
-  Widget _buildReferralSection() {
-    if (currentUserId.isEmpty) {
-      return const SizedBox.shrink();
+    try {
+      await controller.updateOwnVideo(
+        videoId: videoId,
+        title: result.title,
+        description: result.description,
+        createdAt: result.createdAt,
+      );
+      Get.snackbar('Saved', 'Your video post was updated.');
+    } catch (error) {
+      Get.snackbar('Edit failed', error.toString());
     }
+  }
 
-    final code = _generateReferralCode(currentUserId);
-    final referralLink = _getReferralLink(currentUserId);
-
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 20),
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFF075985), Color(0xFF0369A1), Color(0xFF0284C7)],
+  Future<void> _deleteOwnVideo(String videoId) async {
+    if (currentUserId.isEmpty || currentUserId != widget.userId) return;
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xFF172033),
+        title: const Text('Delete video post?'),
+        content: const Text(
+          'This removes the post from LinkUp. The uploaded media file may remain in external storage.',
         ),
-        borderRadius: BorderRadius.circular(22),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.20),
-            blurRadius: 18,
-            offset: const Offset(0, 8),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
           ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Header
-          Row(
-            children: [
-              Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.15),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: const Icon(
-                  Icons.card_giftcard_rounded,
-                  color: Colors.white,
-                  size: 27,
-                ),
-              ),
-
-              const SizedBox(width: 13),
-
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Invite Friends',
-                      style: GoogleFonts.acme(
-                        color: Colors.white,
-                        fontSize: 21,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      'Share Vibely with your friends',
-                      style: GoogleFonts.roboto(
-                        color: Colors.white70,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 22),
-
-          // Referral code title
-          Text(
-            'YOUR REFERRAL CODE',
-            style: GoogleFonts.roboto(
-              color: Colors.white70,
-              fontSize: 11,
-              fontWeight: FontWeight.bold,
-              letterSpacing: 1.3,
-            ),
-          ),
-
-          const SizedBox(height: 8),
-
-          // Referral code
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-            decoration: BoxDecoration(
-              color: Colors.black.withOpacity(0.18),
-              borderRadius: BorderRadius.circular(13),
-              border: Border.all(color: Colors.white.withOpacity(0.12)),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    code,
-                    style: GoogleFonts.robotoMono(
-                      color: Colors.white,
-                      fontSize: 19,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 2,
-                    ),
-                  ),
-                ),
-
-                IconButton(
-                  tooltip: 'Copy code',
-                  onPressed: _copyReferralCode,
-                  icon: const Icon(
-                    Icons.copy_rounded,
-                    color: Colors.white,
-                    size: 21,
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 13),
-
-          // Referral link
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-            decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.08),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              children: [
-                const Icon(Icons.link_rounded, color: Colors.white70, size: 19),
-
-                const SizedBox(width: 8),
-
-                Expanded(
-                  child: Text(
-                    referralLink,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.roboto(
-                      color: Colors.white70,
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
-
-                IconButton(
-                  tooltip: 'Copy link',
-                  onPressed: _copyReferralLink,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 35,
-                    minHeight: 35,
-                  ),
-                  icon: const Icon(
-                    Icons.copy_rounded,
-                    color: Colors.white70,
-                    size: 18,
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 16),
-
-          // Share button
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              onPressed: _shareReferral,
-              icon: const Icon(Icons.share_rounded, color: Color(0xFF075985)),
-              label: Text(
-                'Share Invite',
-                style: GoogleFonts.acme(
-                  color: const Color(0xFF075985),
-                  fontSize: 17,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.white,
-                foregroundColor: const Color(0xFF075985),
-                elevation: 0,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(13),
-                ),
-              ),
-            ),
-          ),
-
-          const SizedBox(height: 10),
-
-          // Small Play Store information.
-          Center(
-            child: Text(
-              'New users will be directed to Vibely',
-              style: GoogleFonts.roboto(color: Colors.white60, fontSize: 11),
-            ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete'),
           ),
         ],
       ),
     );
+    if (shouldDelete != true || !mounted) return;
+    try {
+      await controller.deleteOwnVideo(videoId);
+      Get.snackbar('Deleted', 'Your video post was removed.');
+    } catch (error) {
+      Get.snackbar('Delete failed', error.toString());
+    }
   }
 
   // ============================================================
@@ -447,300 +242,578 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final screenWidth = MediaQuery.of(context).size.width;
-
-    final videoItemSize = (screenWidth - 8) / 3;
+    final size = MediaQuery.of(context).size;
+    final isTablet = size.width > 600;
+    final crossAxisCount = isTablet ? 4 : 3;
+    final gridHPad = isTablet ? size.width * 0.05 : 12.0;
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          "Profile",
-          style: GoogleFonts.acme(
-            fontSize: 20,
-            color: Colors.white,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        actions: [
-          IconButton(
-            onPressed: currentUserId == widget.userId ? _openEditModal : null,
-            icon: const Icon(Icons.edit),
-          ),
-        ],
-      ),
-
+      backgroundColor: const Color(0xFF081226),
       body: Obx(() {
         if (controller.isLoading.value) {
-          return const Center(child: CircularProgressIndicator());
+          return const Center(
+            child: CircularProgressIndicator(
+              color: Color(0xFF60A5FA),
+              strokeWidth: 2.5,
+            ),
+          );
         }
 
         final user = controller.user.value;
 
         if (user == null) {
-          return const Center(child: Text("User not found"));
+          return Center(
+            child: Text(
+              "User not found",
+              style: GoogleFonts.poppins(color: Colors.white70),
+            ),
+          );
         }
 
         final isMe = currentUserId == widget.userId;
+        final adminEmail = dotenv.isInitialized
+            ? dotenv.env['ADMIN_EMAIL']?.trim().toLowerCase()
+            : null;
+        final signedInUser = SupabaseAuth.maybeClient?.auth.currentUser;
+        final signedInEmail = signedInUser?.email?.trim().toLowerCase();
+        final canOpenAdminPanel =
+            isMe &&
+            adminEmail != null &&
+            adminEmail.isNotEmpty &&
+            signedInEmail == adminEmail;
 
-        return SingleChildScrollView(
-          child: Column(
-            children: [
-              const SizedBox(height: 20),
-
-              // ==================================================
-              // PROFILE IMAGE
-              // ==================================================
-              CircleAvatar(
-                radius: 45,
-                backgroundImage: user.image != null
-                    ? NetworkImage(user.image!)
-                    : null,
-                child: user.image == null
-                    ? const Icon(Icons.person, size: 40)
-                    : null,
-              ),
-
-              const SizedBox(height: 10),
-
-              // ==================================================
-              // NAME
-              // ==================================================
-              Text(
-                "${user.name ?? "Username"}${isMe ? " (You)" : ""}",
-                style: GoogleFonts.aBeeZee(
-                  color: Colors.white,
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-
-              const SizedBox(height: 10),
-
-              // ==================================================
-              // EMAIL
-              // ==================================================
-              Text(
-                "Email:${user.email}",
-                style: GoogleFonts.aBeeZee(
-                  color: Colors.white,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-
-              const SizedBox(height: 20),
-
-              // ==================================================
-              // COUNTS
-              // ==================================================
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  _countWidget("Followers", controller.followers.value),
-                  const SizedBox(width: 25),
-                  _countWidget("Likes", controller.likes.value),
-                ],
-              ),
-
-              const SizedBox(height: 20),
-
-              // ==================================================
-              // SOCIAL LINKS
-              // ==================================================
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  _socialButton(
-                    FontAwesomeIcons.facebook,
-                    Colors.blue,
-                    () => openLink(user.facebook),
-                  ),
-                  const SizedBox(width: 12),
-                  _socialButton(
-                    FontAwesomeIcons.instagram,
-                    Colors.pink,
-                    () => openLink(user.instagram),
-                  ),
-                  const SizedBox(width: 12),
-                  _socialButton(
-                    FontAwesomeIcons.twitter,
-                    Colors.lightBlue,
-                    () => openLink(user.twitter),
-                  ),
-                  const SizedBox(width: 12),
-                  _socialButton(
-                    FontAwesomeIcons.youtube,
-                    Colors.red,
-                    () => openLink(user.youtube),
-                  ),
-                ],
-              ),
-
-              const SizedBox(height: 25),
-
-              // ==================================================
-              // REFERRAL SYSTEM
-              // ==================================================
-              if (isMe) ...[
-                _buildReferralSection(),
-                const SizedBox(height: 30),
-              ],
-
-              // ==================================================
-              // LOGOUT
-              // ==================================================
-              if (isMe)
-                ElevatedButton.icon(
-                  onPressed: () {
-                    controller.signOut();
-                  },
-                  icon: const Icon(Icons.logout, color: Colors.white),
-                  label: Text(
-                    "Logout",
-                    style: GoogleFonts.acme(
-                      fontSize: 16,
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.red,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 20,
-                      vertical: 10,
-                    ),
-                  ),
-                ),
-
-              const SizedBox(height: 30),
-
-              // ==================================================
-              // PERSONAL DASHBOARD
-              // ==================================================
-              ElevatedButton.icon(
-                onPressed: () {
-                  openLink(
-                    "https://go-user-earning.onrender.com/"
-                    "user_earning?user_id=${widget.userId}",
-                  );
-                },
-                icon: const Icon(Icons.dashboard, color: Colors.white),
-                label: Text(
-                  isMe
-                      ? "See your personal dashboard"
-                      : "See ${user.name ?? currentUserId}'s personal dashboard",
-                  style: GoogleFonts.acme(
-                    fontSize: 16,
+        return CustomScrollView(
+          slivers: [
+            // ── Sliver app bar with cover gradient ──────────────
+            SliverAppBar(
+              expandedHeight: isTablet ? 240 : 200,
+              pinned: true,
+              backgroundColor: const Color(0xFF081226),
+              leading: Navigator.canPop(context)
+                  ? IconButton(
+                      icon: const Icon(
+                        Icons.arrow_back_ios_new_rounded,
+                        color: Colors.white,
+                      ),
+                      onPressed: () => Navigator.pop(context),
+                    )
+                  : null,
+              actions: [
+                IconButton(
+                  tooltip: 'Share profile',
+                  onPressed: _shareProfile,
+                  icon: const Icon(
+                    Icons.ios_share_rounded,
                     color: Colors.white,
-                    fontWeight: FontWeight.w600,
                   ),
                 ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color.fromARGB(255, 3, 61, 109),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 10,
-                  ),
-                ),
-              ),
-
-              const SizedBox(height: 50),
-
-              // ==================================================
-              // VIDEOS TITLE
-              // ==================================================
-              Text(
-                isMe ? "Your videos" : "${user.name ?? currentUserId}'s Videos",
-                style: GoogleFonts.roboto(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
-                ),
-              ),
-
-              const SizedBox(height: 20),
-
-              // ==================================================
-              // VIDEO GRID
-              // ==================================================
-              Obx(() {
-                if (controller.videos.isEmpty) {
-                  return const Padding(
-                    padding: EdgeInsets.all(20),
-                    child: Text(
-                      "No videos yet",
-                      style: TextStyle(color: Colors.white),
+                if (isMe)
+                  IconButton(
+                    onPressed: _openEditModal,
+                    icon: Container(
+                      height: 36,
+                      width: 36,
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(
+                        Icons.edit_rounded,
+                        color: Colors.white,
+                        size: 18,
+                      ),
                     ),
-                  );
-                }
-
-                return Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 40),
-                  child: GridView.builder(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    itemCount: controller.videos.length,
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 3,
-                          crossAxisSpacing: 8,
-                          mainAxisSpacing: 8,
+                  ),
+              ],
+              flexibleSpace: FlexibleSpaceBar(
+                background: Container(
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        Color(0xFF081226),
+                        Color(0xFF14264B),
+                        Color(0xFF263B67),
+                      ],
+                    ),
+                  ),
+                  child: SafeArea(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const SizedBox(height: 20),
+                        // Avatar
+                        Container(
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white, width: 3),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.3),
+                                blurRadius: 20,
+                                spreadRadius: 2,
+                              ),
+                            ],
+                          ),
+                          child: CircleAvatar(
+                            radius: isTablet ? 55 : 46,
+                            backgroundImage: user.image != null
+                                ? NetworkImage(user.image!) as ImageProvider
+                                : null,
+                            backgroundColor: const Color(0xFF263B67),
+                            child: user.image == null
+                                ? Icon(
+                                    Icons.person_rounded,
+                                    size: isTablet ? 50 : 40,
+                                    color: Colors.white70,
+                                  )
+                                : null,
+                          ),
                         ),
-                    itemBuilder: (context, index) {
-                      final video = controller.videos[index];
+                        const SizedBox(height: 10),
+                        // Name
+                        Text(
+                          "${user.name ?? "Username"}${isMe ? " ✦" : ""}",
+                          style: GoogleFonts.poppins(
+                            color: Colors.white,
+                            fontSize: isTablet ? 22 : 18,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          user.email ?? "",
+                          style: GoogleFonts.poppins(
+                            color: Colors.white70,
+                            fontSize: 12,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
 
-                      return SizedBox(
-                        width: videoItemSize,
-                        height: videoItemSize,
-                        child: VideoPlayerItem(
-                          videoUrl: video.videoUrl ?? "",
-                          videoId: video.id ?? "",
-                          thumbnailUrl: video.thumbnailUrl,
+            SliverToBoxAdapter(
+              child: Column(
+                children: [
+                  const SizedBox(height: 20),
+
+                  // ── Stats row ─────────────────────────────────
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: _StatCard(
+                            label: "Followers",
+                            value: controller.followers.value,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _StatCard(
+                            label: "Likes",
+                            value: controller.likes.value,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _StatCard(
+                            label: "Videos",
+                            value: controller.videos.length,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  const SizedBox(height: 16),
+
+                  // ── Social links ──────────────────────────────
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      _SocialBtn(
+                        icon: FontAwesomeIcons.facebook,
+                        color: const Color(0xFF1877F2),
+                        onTap: () => openLink(user.facebook),
+                      ),
+                      const SizedBox(width: 12),
+                      _SocialBtn(
+                        icon: FontAwesomeIcons.instagram,
+                        color: const Color(0xFFE1306C),
+                        onTap: () => openLink(user.instagram),
+                      ),
+                      const SizedBox(width: 12),
+                      _SocialBtn(
+                        icon: FontAwesomeIcons.twitter,
+                        color: const Color(0xFF1DA1F2),
+                        onTap: () => openLink(user.twitter),
+                      ),
+                      const SizedBox(width: 12),
+                      _SocialBtn(
+                        icon: FontAwesomeIcons.youtube,
+                        color: const Color(0xFFFF0000),
+                        onTap: () => openLink(user.youtube),
+                      ),
+                    ],
+                  ),
+
+                  const SizedBox(height: 20),
+
+                  // ── Action buttons ────────────────────────────
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        if (isMe) ...[
+                          _ActionButton(
+                            icon: Icons.dashboard_rounded,
+                            label: 'My Earnings',
+                            gradient: const [
+                              Color(0xFF1E3A8A),
+                              Color(0xFF3B82F6),
+                            ],
+                            onTap: () => Get.to(
+                              () => EmbeddedWebPageScreen(
+                                title: 'My Earnings',
+                                url: Uri.https(
+                                  'go-user-earning.onrender.com',
+                                  '/user_earning',
+                                  {'user_id': currentUserId},
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (canOpenAdminPanel)
+                            _ActionButton(
+                              icon: Icons.admin_panel_settings_rounded,
+                              label: 'Admin Panel',
+                              gradient: const [
+                                Color(0xFF6D28D9),
+                                Color(0xFF9333EA),
+                              ],
+                              onTap: () =>
+                                  Get.to(() => const AdminPanelScreen()),
+                            ),
+                          // Logout
+                          _ActionButton(
+                            icon: Icons.logout_rounded,
+                            label: "Sign Out",
+                            gradient: const [
+                              Color(0xFF7F1D1D),
+                              Color(0xFFEF4444),
+                            ],
+                            onTap: controller.signOut,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+
+                  // ── Videos section ────────────────────────────
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Row(
+                      children: [
+                        Text(
+                          isMe
+                              ? "Your Videos"
+                              : "${user.name ?? "User"}'s Videos",
+                          style: GoogleFonts.poppins(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const Spacer(),
+                        Obx(
+                          () => Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(
+                                0xFF3B82F6,
+                              ).withValues(alpha: 0.15),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Text(
+                              "${controller.videos.length}",
+                              style: GoogleFonts.poppins(
+                                color: const Color(0xFF60A5FA),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  const SizedBox(height: 12),
+
+                  // ── Video grid ────────────────────────────────
+                  Obx(() {
+                    if (controller.videos.isEmpty) {
+                      return Padding(
+                        padding: const EdgeInsets.all(32),
+                        child: Column(
+                          children: [
+                            Icon(
+                              Icons.videocam_off_rounded,
+                              size: 48,
+                              color: Colors.white.withValues(alpha: 0.2),
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              "No videos yet",
+                              style: GoogleFonts.poppins(
+                                color: Colors.white70,
+                                fontSize: 15,
+                              ),
+                            ),
+                          ],
                         ),
                       );
-                    },
-                  ),
-                );
-              }),
+                    }
 
-              const SizedBox(height: 20),
-            ],
-          ),
+                    return Padding(
+                      padding: EdgeInsets.symmetric(horizontal: gridHPad),
+                      child: GridView.builder(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        itemCount: controller.videos.length,
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: crossAxisCount,
+                          crossAxisSpacing: 6,
+                          mainAxisSpacing: 6,
+                          childAspectRatio: 9 / 16,
+                        ),
+                        itemBuilder: (context, index) {
+                          final video = controller.videos[index];
+                          return ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                VideoPlayerItem(
+                                  videoUrl: video.videoUrl ?? "",
+                                  videoId: video.id ?? "",
+                                  thumbnailUrl: video.thumbnailUrl,
+                                  previewOnly: true,
+                                  onPreviewTap: () {
+                                    Get.to(
+                                      () => Scaffold(
+                                        backgroundColor: Colors.black,
+                                        appBar: AppBar(
+                                          backgroundColor: Colors.transparent,
+                                          elevation: 0,
+                                          title: Text(
+                                            video.artistSongName ?? "Video",
+                                            style: GoogleFonts.poppins(
+                                              color: Colors.white,
+                                              fontSize: 16,
+                                            ),
+                                          ),
+                                        ),
+                                        extendBodyBehindAppBar: true,
+                                        body: VideoPlayerItem(
+                                          videoUrl: video.videoUrl ?? "",
+                                          videoId: video.id ?? "",
+                                          thumbnailUrl: video.thumbnailUrl,
+                                          showProgressBar: true,
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                                if (isMe)
+                                  Positioned(
+                                    top: 4,
+                                    right: 4,
+                                    child: Material(
+                                      color: Colors.black54,
+                                      shape: const CircleBorder(),
+                                      child: PopupMenuButton<String>(
+                                        tooltip: 'Manage video post',
+                                        icon: const Icon(
+                                          Icons.more_vert_rounded,
+                                          color: Colors.white,
+                                        ),
+                                        onSelected: (action) {
+                                          if (action == 'edit') {
+                                            _editOwnVideo(
+                                              videoId: video.id ?? '',
+                                              title: video.artistSongName ?? '',
+                                              description:
+                                                  video.descriptionTags ?? '',
+                                              createdAt: video.createdAt,
+                                            );
+                                          } else if (action == 'delete') {
+                                            _deleteOwnVideo(video.id ?? '');
+                                          }
+                                        },
+                                        itemBuilder: (context) => const [
+                                          PopupMenuItem(
+                                            value: 'edit',
+                                            child: Text('Edit post'),
+                                          ),
+                                          PopupMenuItem(
+                                            value: 'delete',
+                                            child: Text('Delete post'),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    );
+                  }),
+
+                  const SizedBox(height: 40),
+                ],
+              ),
+            ),
+          ],
         );
       }),
     );
   }
+}
 
-  // ============================================================
-  // COUNT WIDGET
-  // ============================================================
+// ── Stat card ─────────────────────────────────────────────────────────────
+class _StatCard extends StatelessWidget {
+  final String label;
+  final int value;
+  const _StatCard({required this.label, required this.value});
 
-  Widget _countWidget(String title, int value) {
-    return Column(
-      children: [
-        Text(
-          "$value",
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 18,
-            fontWeight: FontWeight.bold,
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+      ),
+      child: Column(
+        children: [
+          Text(
+            _fmt(value),
+            style: GoogleFonts.poppins(
+              color: Colors.white,
+              fontSize: 20,
+              fontWeight: FontWeight.w700,
+            ),
           ),
-        ),
-        Text(title, style: const TextStyle(color: Colors.white)),
-      ],
+          const SizedBox(height: 2),
+          Text(
+            label,
+            style: GoogleFonts.poppins(color: Colors.white70, fontSize: 12),
+          ),
+        ],
+      ),
     );
   }
 
-  // ============================================================
-  // SOCIAL BUTTON
-  // ============================================================
+  String _fmt(int v) {
+    if (v >= 1000000) return "${(v / 1000000).toStringAsFixed(1)}M";
+    if (v >= 1000) return "${(v / 1000).toStringAsFixed(1)}K";
+    return "$v";
+  }
+}
 
-  Widget _socialButton(FaIconData icon, Color color, VoidCallback onTap) {
+// ── Social button ─────────────────────────────────────────────────────────
+class _SocialBtn extends StatelessWidget {
+  final FaIconData icon;
+  final Color color;
+  final VoidCallback onTap;
+  const _SocialBtn({
+    required this.icon,
+    required this.color,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
     return GestureDetector(
       onTap: onTap,
-      child: CircleAvatar(
-        backgroundColor: color,
-        child: FaIcon(icon, color: Colors.white, size: 18),
+      child: Container(
+        height: 42,
+        width: 42,
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.15),
+          shape: BoxShape.circle,
+          border: Border.all(color: color.withValues(alpha: 0.3)),
+        ),
+        child: Center(child: FaIcon(icon, color: color, size: 18)),
+      ),
+    );
+  }
+}
+
+// ── Action button ─────────────────────────────────────────────────────────
+class _ActionButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final List<Color> gradient;
+  final VoidCallback onTap;
+  const _ActionButton({
+    required this.icon,
+    required this.label,
+    required this.gradient,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(colors: gradient),
+          borderRadius: BorderRadius.circular(14),
+          boxShadow: [
+            BoxShadow(
+              color: gradient.last.withValues(alpha: 0.3),
+              blurRadius: 12,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: Colors.white, size: 18),
+            const SizedBox(width: 8),
+            Text(
+              label,
+              style: GoogleFonts.poppins(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -7,6 +7,7 @@ import 'package:vibely/models/user.dart';
 import 'package:vibely/screens/home_screen.dart';
 import 'package:vibely/screens/login_screen.dart';
 import 'package:vibely/utils/img_upload.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 class AuthenticationController extends GetxController {
   static AuthenticationController instanceAuth = Get.find();
@@ -48,7 +49,7 @@ class AuthenticationController extends GetxController {
       Get.offAll(() => const HomeScreen());
     } else {
       // UID not found in users table, force login again
-      await SupabaseAuth.supabase.auth.signOut();
+      await SupabaseAuth.signOut();
       Get.offAll(() => const LoginScreen());
       Get.snackbar(
         "Error",
@@ -133,10 +134,88 @@ class AuthenticationController extends GetxController {
     }
   }
 
+  Future<void> signInWithProvider(OAuthProvider provider) async {
+    isLoading.value = true;
+    try {
+      await SupabaseAuth.signInWithProvider(provider);
+    } catch (e) {
+      Get.snackbar(
+        'Sign in failed',
+        e.toString(),
+        backgroundColor: Colors.red,
+        colorText: Colors.white,
+      );
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  Future<void> completeOAuthSignIn() async {
+    final authUser = SupabaseAuth.supabase.auth.currentUser;
+    if (authUser == null) return;
+
+    try {
+      final existingUser = await SupabaseAuth.supabase
+          .from('users')
+          .select('uid')
+          .eq('uid', authUser.id)
+          .maybeSingle();
+
+      if (existingUser == null) {
+        final metadata = authUser.userMetadata ?? const <String, dynamic>{};
+        final email = authUser.email;
+        final displayName = (metadata['full_name'] ?? metadata['name'] ??
+                email?.split('@').first ??
+                'LinkUp user')
+            .toString()
+            .trim();
+        await SupabaseAuth.supabase.from('users').insert({
+          'uid': authUser.id,
+          'name': displayName.isEmpty ? 'LinkUp user' : displayName,
+          'email': email,
+          'image': metadata['avatar_url'] ?? metadata['picture'],
+          'followers_count': 0,
+          'following': <String>[],
+        });
+      }
+
+      Get.offAll(() => const HomeScreen());
+    } catch (e) {
+      Get.snackbar(
+        'Profile setup failed',
+        e.toString(),
+        backgroundColor: Colors.red,
+        colorText: Colors.white,
+      );
+    }
+  }
+
+  Future<void> sendPasswordReset(String email) async {
+    isLoading.value = true;
+    try {
+      await SupabaseAuth.sendPasswordResetEmail(email);
+      Get.snackbar(
+        'Reset link sent',
+        'Check your email for a link to reset your password.',
+        backgroundColor: Colors.green,
+        colorText: Colors.white,
+      );
+    } catch (e) {
+      Get.snackbar(
+        'Could not send reset link',
+        e.toString(),
+        backgroundColor: Colors.red,
+        colorText: Colors.white,
+      );
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
   // ====================== LOGOUT ======================
   Future<void> logout() async {
     try {
-      await SupabaseAuth.supabase.auth.signOut();
+      await SupabaseAuth.signOut();
       Get.offAll(() => const LoginScreen());
       Get.snackbar("Logged out", "You have been logged out");
     } catch (e) {

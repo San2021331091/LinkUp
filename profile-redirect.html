@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#081226" />
+    <title>Opening LinkUp profile</title>
+    <style>
+      :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+      body {
+        min-height: 100vh; margin: 0; display: grid; place-items: center;
+        background: #081226; color: #fff;
+      }
+      main {
+        width: min(420px, calc(100% - 40px)); padding: 28px;
+        border: 1px solid #263b67; border-radius: 22px;
+        background: #101b33; box-sizing: border-box;
+      }
+      h1 { margin: 0 0 8px; font-size: 22px; }
+      p { color: #b9c5da; line-height: 1.55; }
+      a {
+        display: block; margin-top: 20px; padding: 14px 18px;
+        border-radius: 14px; background: #4f7dff; color: white;
+        font-weight: 650; text-align: center; text-decoration: none;
+      }
+      #error { color: #ffc5c5; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Open this profile in LinkUp</h1>
+      <p id="message">Taking you to the LinkUp app…</p>
+      <p id="error" hidden>This profile link is missing its user ID.</p>
+      <a id="open" href="#">Open LinkUp</a>
+    </main>
+    <script>
+      const parts = window.location.pathname.split('/').filter(Boolean);
+      const userId = parts.length > 1 ? decodeURIComponent(parts[1]) : '';
+      const message = document.getElementById('message');
+      const open = document.getElementById('open');
+      const error = document.getElementById('error');
+
+      if (!userId) {
+        message.hidden = true;
+        open.hidden = true;
+        error.hidden = false;
+      } else {
+        const profilePath = `profile/${encodeURIComponent(userId)}`;
+        const appLink = `linkup://${profilePath}`;
+        open.href = appLink;
+        open.addEventListener('click', (event) => {
+          event.preventDefault();
+          if (/Android/i.test(navigator.userAgent)) {
+            window.location.href =
+              `intent://${profilePath}#Intent;scheme=linkup;package=com.shimu.vibely;end`;
+          } else {
+            window.location.href = appLink;
+          }
+        });
+
+        if (/Android/i.test(navigator.userAgent)) {
+          window.location.replace(
+            `intent://${profilePath}#Intent;scheme=linkup;package=com.shimu.vibely;end`,
+          );
+        } else {
+          window.location.replace(appLink);
+        }
+      }
+    </script>
+  </body>
+</html>

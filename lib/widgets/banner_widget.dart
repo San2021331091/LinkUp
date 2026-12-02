@@ -18,23 +18,31 @@ class _BannerAdWidgetState extends State<BannerAdWidget> {
   void initState() {
     super.initState();
 
-    _bannerAd = BannerAd(
-      adUnitId: AdMovEnv.bannerId,
-      size: AdSize.banner,
-      request: const AdRequest(),
-      listener: BannerAdListener(
-        onAdLoaded: (ad) {
-          setState(() {
-            _isLoaded = true;
-          });
-        },
-        onAdFailedToLoad: (ad, error) {
-          ad.dispose();
-        },
-      ),
-    );
+    final adUnitId = AdMovEnv.bannerId;
+    if (adUnitId.isEmpty) return;
 
-    _bannerAd!.load();
+    try {
+      _bannerAd = BannerAd(
+        adUnitId: adUnitId,
+        size: AdSize.banner,
+        request: const AdRequest(),
+        listener: BannerAdListener(
+          onAdLoaded: (ad) {
+            if (!mounted) return;
+            setState(() {
+              _isLoaded = true;
+            });
+          },
+          onAdFailedToLoad: (ad, error) {
+            ad.dispose();
+          },
+        ),
+      );
+
+      _bannerAd!.load();
+    } catch (_) {
+      _bannerAd = null;
+    }
   }
 
   @override
@@ -45,11 +53,17 @@ class _BannerAdWidgetState extends State<BannerAdWidget> {
 
   @override
   Widget build(BuildContext context) {
+    if (AdMovEnv.bannerId.isEmpty || _bannerAd == null) {
+      return const SizedBox.shrink();
+    }
+
     if (!_isLoaded) {
       return Container(
         height: 50,
         color: Colors.black12,
-        child: Center(child: Text("Loading Ad...",style: GoogleFonts.roboto(),)),
+        child: Center(
+          child: Text("Loading Ad...", style: GoogleFonts.roboto()),
+        ),
       );
     }
 

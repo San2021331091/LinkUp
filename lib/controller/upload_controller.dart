@@ -5,8 +5,8 @@ import 'package:crypto/crypto.dart';
 import 'package:get/get.dart';
 import 'package:uuid/uuid.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
-import 'package:vibely/models/video.dart';
 import 'package:vibely/screens/home_screen.dart';
+import 'package:vibely/services/account_moderation_service.dart';
 import 'package:vibely/utils/img_upload.dart';
 import 'package:video_compress/video_compress.dart';
 import 'package:video_thumbnail/video_thumbnail.dart';
@@ -122,8 +122,7 @@ class UploadController extends GetxController {
       final timestamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       final publicId = videoId;
 
-      final paramsToSign =
-          "public_id=$publicId&timestamp=$timestamp";
+      final paramsToSign = "public_id=$publicId&timestamp=$timestamp";
 
       final signature = sha1
           .convert(utf8.encode(paramsToSign + apiSecret))
@@ -168,24 +167,18 @@ class UploadController extends GetxController {
     String videoFilePath,
   ) async {
     try {
-      final compressedVideo =
-          await compressVideoFile(videoFilePath);
+      final compressedVideo = await compressVideoFile(videoFilePath);
 
-      final thumbnailFile =
-          await getThumbNailImage(compressedVideo!.path);
+      final thumbnailFile = await getThumbNailImage(compressedVideo!.path);
 
       final videoUrl = await uploadVideoToCloudinary(
         file: compressedVideo,
         videoId: videoID,
       );
 
-      final thumbnailUrl =
-          await uploadImageToImgBB(thumbnailFile!);
+      final thumbnailUrl = await uploadImageToImgBB(thumbnailFile!);
 
-      return {
-        "videoUrl": videoUrl,
-        "thumbnailUrl": thumbnailUrl!,
-      };
+      return {"videoUrl": videoUrl, "thumbnailUrl": thumbnailUrl!};
     } catch (e) {
       throw Exception("Upload Flow Error: $e");
     }
@@ -205,34 +198,45 @@ class UploadController extends GetxController {
 
     try {
       final supabase = SupabaseAuth.supabase;
+      final user = supabase.auth.currentUser;
+      if (user == null) {
+        throw Exception("User not logged in");
+      }
+      await AccountModerationService.ensureCurrentUserCanPost();
+
       const uuid = Uuid();
       final videoId = uuid.v4();
 
-      final result =
-          await uploadVideoWithThumbnail(videoId, videoFilePath);
+      final result = await uploadVideoWithThumbnail(videoId, videoFilePath);
 
       final videoUrl = result["videoUrl"];
       final thumbnailUrl = result["thumbnailUrl"];
 
-      final user = supabase.auth.currentUser;
-
-      if (user == null) {
-        throw Exception("User not logged in");
+      final publishResult = await supabase.functions.invoke(
+        'publish-video',
+        body: {
+          'video_id': videoId,
+          'artist_song_name': artistSongName.trim(),
+          'description_tags': descriptionTags.trim(),
+          'video_url': videoUrl,
+          'thumbnail_url': thumbnailUrl,
+        },
+      );
+      if (publishResult.status < 200 || publishResult.status >= 300) {
+        throw Exception('The video could not be published.');
       }
 
-      final video = Video(
-        id: videoId,
-        artistSongName: artistSongName,
-        descriptionTags: descriptionTags,
-        videoUrl: videoUrl!,
-        thumbnailUrl: thumbnailUrl!,
-        userId: user.id,
-        likesCount: 0,
-        commentsCount: 0,
-        createdAt: DateTime.now(),
-      );
-
-      await supabase.from('videos').insert(video.toJson());
+      // The Edge Function verifies the signed-in uploader and fans out the
+      // FCM notification. Keep a successful reel upload successful if push
+      // delivery is temporarily unavailable.
+      try {
+        await supabase.functions.invoke(
+          'notify-new-reel',
+          body: {'video_id': videoId},
+        );
+      } catch (e) {
+        debugPrint('New reel notification could not be sent: $e');
+      }
 
       uploadProgress.value = 1;
 
