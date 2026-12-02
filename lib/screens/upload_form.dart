@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
@@ -9,9 +10,9 @@ import 'package:vibely/models/audius_track.dart';
 import 'package:vibely/controller/upload_controller.dart';
 import 'package:vibely/services/audius_music_service.dart';
 import 'package:vibely/services/video_audio_editor.dart';
+import 'package:vibely/screens/video_editor_screen.dart';
 import 'package:vibely/widgets/audius_track_picker_sheet.dart';
 import 'package:vibely/widgets/instertitial_widget.dart';
-import 'package:vibely/widgets/rewarded_ad_widget.dart';
 import 'package:video_player/video_player.dart';
 
 class UploadForm extends StatefulWidget {
@@ -34,6 +35,8 @@ class _UploadFormState extends State<UploadForm> {
   bool isMuted = false;
   bool _isPreparingVideo = false;
   AudiusTrack? _selectedTrack;
+  File? _customAudioFile;
+  late File _activeVideoFile;
 
   final TextEditingController artistSongTextEditingControler =
       TextEditingController();
@@ -56,6 +59,7 @@ class _UploadFormState extends State<UploadForm> {
   @override
   void initState() {
     super.initState();
+    _activeVideoFile = widget.videoFile;
     InterstitialAdWidget.loadAd();
     initializeVideo();
 
@@ -68,17 +72,50 @@ class _UploadFormState extends State<UploadForm> {
   }
 
   Future<void> initializeVideo() async {
-    playerController = VideoPlayerController.file(widget.videoFile);
+    final controller = VideoPlayerController.file(_activeVideoFile);
+    playerController = controller;
+    try {
+      await controller.initialize();
+      if (!mounted || !identical(playerController, controller)) return;
+      await controller.setLooping(true);
+      await controller.setVolume(1);
+      await controller.play();
+      if (mounted) setState(() => isVideoInitialized = true);
+    } catch (error) {
+      if (mounted) {
+        Get.snackbar('Video preview unavailable', error.toString());
+      }
+    }
+  }
 
-    await playerController!.initialize();
+  Future<void> _openVideoEditor() async {
+    if (_isPreparingVideo || uploadController.isUploading.value) return;
+    await playerController?.pause();
+    if (!mounted) return;
+    final editedFile = await Navigator.of(context).push<File>(
+      MaterialPageRoute<File>(
+        builder: (_) => VideoEditorScreen(videoFile: _activeVideoFile),
+      ),
+    );
+    if (editedFile == null || !mounted) {
+      await playerController?.play();
+      return;
+    }
 
-    playerController!.setLooping(true);
-    playerController!.setVolume(1);
-    playerController!.play();
-
+    final previousFile = _activeVideoFile;
+    await playerController?.dispose();
+    if (!mounted) return;
     setState(() {
-      isVideoInitialized = true;
+      _activeVideoFile = editedFile;
+      playerController = null;
+      isVideoInitialized = false;
     });
+    if (previousFile.path != widget.videoFile.path &&
+        previousFile.path != editedFile.path &&
+        await previousFile.exists()) {
+      await previousFile.delete();
+    }
+    await initializeVideo();
   }
 
   void togglePlay() {
@@ -101,10 +138,23 @@ class _UploadFormState extends State<UploadForm> {
   @override
   void dispose() {
     playerController?.dispose();
+    unawaited(_deleteTemporaryInputs());
     progressNotifier.dispose();
     artistSongTextEditingControler.dispose();
     descriptionTextEditingControler.dispose();
     super.dispose();
+  }
+
+  Future<void> _deleteTemporaryInputs() async {
+    for (final file in [_activeVideoFile, _customAudioFile]) {
+      if (file != null &&
+          file.path != widget.videoFile.path &&
+          await file.exists()) {
+        try {
+          await file.delete();
+        } catch (_) {}
+      }
+    }
   }
 
   Future<void> _handleUpload() async {
@@ -129,30 +179,36 @@ class _UploadFormState extends State<UploadForm> {
     try {
       var finalDescription = description;
       final selectedTrack = _selectedTrack;
-      if (selectedTrack != null) {
+      final customAudio = _customAudioFile;
+      if (selectedTrack != null || customAudio != null) {
         setState(() => _isPreparingVideo = true);
-        downloadedTrack = await _audiusMusicService.downloadTrack(
-          selectedTrack,
-        );
+        if (selectedTrack != null) {
+          downloadedTrack = await _audiusMusicService.downloadTrack(
+            selectedTrack,
+          );
+        }
         editedVideo = await _videoAudioEditor.addAudioTrack(
-          videoFile: widget.videoFile,
-          audioFile: downloadedTrack,
+          videoFile: _activeVideoFile,
+          audioFile: downloadedTrack ?? customAudio!,
         );
-        finalDescription +=
-            '\n\nMusic: ${selectedTrack.title} by ${selectedTrack.artist} '
-            '(Audius, ${selectedTrack.license}) — ${selectedTrack.attributionUrl}';
+        if (selectedTrack != null) {
+          finalDescription +=
+              '\n\nMusic: ${selectedTrack.title} by ${selectedTrack.artist} '
+              '(Audius, ${selectedTrack.license}) — ${selectedTrack.attributionUrl}';
+        }
       }
 
       if (mounted) setState(() => _isPreparingVideo = false);
       if (!mounted) return;
-      await uploadController.saveVideoInformationToSupabaseDatabase(
-        artistSongName: title,
-        descriptionTags: finalDescription,
-        videoFilePath: editedVideo?.path ?? widget.videoPath,
-        context: context,
-      );
+      final uploaded = await uploadController
+          .saveVideoInformationToSupabaseDatabase(
+            artistSongName: title,
+            descriptionTags: finalDescription,
+            videoFilePath: editedVideo?.path ?? _activeVideoFile.path,
+            context: context,
+          );
 
-      InterstitialAdWidget.showAd();
+      if (uploaded) InterstitialAdWidget.showAd();
     } catch (error) {
       Get.snackbar(
         "Video Editing Failed",
@@ -180,8 +236,47 @@ class _UploadFormState extends State<UploadForm> {
       builder: (_) => const AudiusTrackPickerSheet(),
     );
     if (track != null && mounted) {
-      setState(() => _selectedTrack = track);
+      final oldAudio = _customAudioFile;
+      setState(() {
+        _selectedTrack = track;
+        _customAudioFile = null;
+      });
+      if (oldAudio != null && await oldAudio.exists()) await oldAudio.delete();
     }
+  }
+
+  Future<void> _chooseDeviceAudio() async {
+    try {
+      final audio = await _videoAudioEditor.pickAudioFromDevice();
+      if (audio == null || !mounted) return;
+      final oldAudio = _customAudioFile;
+      setState(() {
+        _customAudioFile = audio;
+        _selectedTrack = null;
+      });
+      if (oldAudio != null &&
+          oldAudio.path != audio.path &&
+          await oldAudio.exists()) {
+        await oldAudio.delete();
+      }
+    } catch (error) {
+      if (mounted) {
+        Get.snackbar(
+          'Could not choose audio',
+          error.toString(),
+          snackPosition: SnackPosition.BOTTOM,
+        );
+      }
+    }
+  }
+
+  Future<void> _removeMusic() async {
+    final audio = _customAudioFile;
+    setState(() {
+      _customAudioFile = null;
+      _selectedTrack = null;
+    });
+    if (audio != null && await audio.exists()) await audio.delete();
   }
 
   // ---------------------------------------------------------------------------
@@ -443,7 +538,7 @@ class _UploadFormState extends State<UploadForm> {
                 ),
                 const SizedBox(width: 10),
                 Text(
-                  _isPreparingVideo ? "Adding Music..." : "Upload Now",
+                  _isPreparingVideo ? "Adding sound..." : "Upload Now",
                   style: GoogleFonts.poppins(
                     color: Colors.white,
                     fontSize: 17,
@@ -504,6 +599,8 @@ class _UploadFormState extends State<UploadForm> {
 
   Widget _buildMusicPicker() {
     final selectedTrack = _selectedTrack;
+    final customAudio = _customAudioFile;
+    final hasMusic = selectedTrack != null || customAudio != null;
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -524,7 +621,10 @@ class _UploadFormState extends State<UploadForm> {
               const SizedBox(width: 9),
               Expanded(
                 child: Text(
-                  selectedTrack == null ? 'Add music' : selectedTrack.title,
+                  selectedTrack?.title ??
+                      (customAudio == null
+                          ? 'Add music'
+                          : 'Device audio: ${customAudio.uri.pathSegments.last}'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: GoogleFonts.poppins(
@@ -534,10 +634,10 @@ class _UploadFormState extends State<UploadForm> {
                   ),
                 ),
               ),
-              if (selectedTrack != null)
+              if (hasMusic)
                 IconButton(
                   tooltip: 'Remove music',
-                  onPressed: () => setState(() => _selectedTrack = null),
+                  onPressed: _removeMusic,
                   icon: const Icon(Icons.close_rounded, color: Colors.white70),
                 ),
             ],
@@ -569,6 +669,17 @@ class _UploadFormState extends State<UploadForm> {
               label: Text(
                 selectedTrack == null ? 'Choose Audius track' : 'Change track',
               ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: _isPreparingVideo || uploadController.isUploading.value
+                  ? null
+                  : _chooseDeviceAudio,
+              icon: const Icon(Icons.folder_open_rounded),
+              label: const Text('Choose audio from device'),
             ),
           ),
           Text(
@@ -613,7 +724,7 @@ class _UploadFormState extends State<UploadForm> {
                   Obx(() {
                     if (_isPreparingVideo) {
                       return Text(
-                        "Adding music to video...",
+                        "Adding sound to video...",
                         style: GoogleFonts.poppins(
                           color: Colors.white,
                           fontSize: 16,
@@ -677,6 +788,19 @@ class _UploadFormState extends State<UploadForm> {
                   _buildHeader(),
                   const SizedBox(height: 18),
                   _buildVideoPreview(size),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed:
+                          _isPreparingVideo ||
+                              uploadController.isUploading.value
+                          ? null
+                          : _openVideoEditor,
+                      icon: const Icon(Icons.tune_rounded),
+                      label: const Text('Trim, crop or add an overlay'),
+                    ),
+                  ),
                   const SizedBox(height: 22),
                   _buildUploadForm(size),
                 ],

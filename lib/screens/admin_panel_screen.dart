@@ -156,8 +156,9 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
     });
     try {
       final client = SupabaseAuth.maybeClient;
-      if (client == null)
+      if (client == null) {
         throw Exception('The app is not connected to Supabase.');
+      }
       final results = await Future.wait<List<Map<String, dynamic>>>([
         _fetchAllRows(
           (from, to) async => await client

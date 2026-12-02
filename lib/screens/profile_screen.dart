@@ -7,7 +7,8 @@ import 'package:share_plus/share_plus.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/controller/profile_controller.dart';
 import 'package:vibely/screens/admin_panel_screen.dart';
-import 'package:vibely/screens/embedded_web_page_screen.dart';
+import 'package:vibely/screens/about_screen.dart';
+import 'package:vibely/screens/creator_screens.dart';
 import 'package:vibely/services/linkup_deep_link_service.dart';
 import 'package:vibely/utils/url_opener.dart';
 import 'package:vibely/widgets/video_player_item.dart';
@@ -476,22 +477,63 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       children: [
                         if (isMe) ...[
                           _ActionButton(
-                            icon: Icons.dashboard_rounded,
-                            label: 'My Earnings',
+                            icon: Icons.account_balance_wallet_rounded,
+                            label: 'My Wallet',
+                            gradient: const [
+                              Color(0xFF4C1D95),
+                              Color(0xFF7C3AED),
+                            ],
+                            onTap: () => Get.to(() => const WalletScreen()),
+                          ),
+                          _ActionButton(
+                            icon: Icons.analytics_outlined,
+                            label: 'Creator Dashboard',
                             gradient: const [
                               Color(0xFF1E3A8A),
                               Color(0xFF3B82F6),
                             ],
+                            onTap: () =>
+                                Get.to(() => const CreatorDashboardScreen()),
+                          ),
+                          _ActionButton(
+                            icon: Icons.badge_outlined,
+                            label: 'Account Info',
+                            gradient: const [
+                              Color(0xFF164E63),
+                              Color(0xFF0891B2),
+                            ],
+                            onTap: () =>
+                                Get.to(() => const AccountInformationScreen()),
+                          ),
+                          _ActionButton(
+                            icon: Icons.notifications_outlined,
+                            label: 'Notifications',
+                            gradient: const [
+                              Color(0xFF6D28D9),
+                              Color(0xFF9333EA),
+                            ],
                             onTap: () => Get.to(
-                              () => EmbeddedWebPageScreen(
-                                title: 'My Earnings',
-                                url: Uri.https(
-                                  'go-user-earning.onrender.com',
-                                  '/user_earning',
-                                  {'user_id': currentUserId},
-                                ),
-                              ),
+                              () => const NotificationSettingsScreen(),
                             ),
+                          ),
+                          _ActionButton(
+                            icon: Icons.support_agent_rounded,
+                            label: 'Help & Support',
+                            gradient: const [
+                              Color(0xFF9D174D),
+                              Color(0xFFDB2777),
+                            ],
+                            onTap: () =>
+                                Get.to(() => const HelpSupportScreen()),
+                          ),
+                          _ActionButton(
+                            icon: Icons.info_outline_rounded,
+                            label: 'About LinkUp',
+                            gradient: const [
+                              Color(0xFF334155),
+                              Color(0xFF475569),
+                            ],
+                            onTap: () => Get.to(() => const AboutScreen()),
                           ),
                           if (canOpenAdminPanel)
                             _ActionButton(
@@ -519,6 +561,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                   ),
 
+                  const SizedBox(height: 60),
                   // ── Videos section ────────────────────────────
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),

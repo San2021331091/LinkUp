@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:vibely/controller/authentication_controller.dart';
+import 'package:vibely/screens/legal_information_screen.dart';
 import 'package:vibely/screens/login_screen.dart';
 import 'package:vibely/widgets/form_validate.dart';
 import 'package:vibely/widgets/input_text_widget.dart';
@@ -108,6 +109,66 @@ class _RegistrationScreenState extends State<RegistrationScreen>
                           fontSize: isTablet ? 16 : 14,
                           color: Colors.white70,
                         ),
+                      ),
+
+                      const SizedBox(height: 12),
+                      Wrap(
+                        alignment: WrapAlignment.center,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            'By creating an account, you agree to our ',
+                            style: GoogleFonts.poppins(
+                              color: Colors.white60,
+                              fontSize: 11,
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () =>
+                                Get.to(() => const TermsOfServiceScreen()),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 3,
+                              ),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text(
+                              'Terms',
+                              style: TextStyle(
+                                color: Color(0xFFBFDBFE),
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            ' and ',
+                            style: GoogleFonts.poppins(
+                              color: Colors.white60,
+                              fontSize: 11,
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () =>
+                                Get.to(() => const PrivacyPolicyScreen()),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 3,
+                              ),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text(
+                              'Privacy Policy',
+                              style: TextStyle(
+                                color: Color(0xFFBFDBFE),
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
 
                       const SizedBox(height: 24),

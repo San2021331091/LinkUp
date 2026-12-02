@@ -3,11 +3,13 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class NotificationService {
   NotificationService._();
 
   static bool _initialized = false;
+  static bool _notificationsEnabled = true;
   static String? _registeredUserId;
   static StreamSubscription<RemoteMessage>? _foregroundSubscription;
   static StreamSubscription<RemoteMessage>? _openedSubscription;
@@ -16,6 +18,10 @@ class NotificationService {
 
   static Future<void> initialize() async {
     if (_initialized) return;
+
+    final preferences = await SharedPreferences.getInstance();
+    _notificationsEnabled =
+        preferences.getBool('push_notifications_enabled') ?? true;
 
     if (defaultTargetPlatform == TargetPlatform.iOS) {
       await FirebaseMessaging.instance
@@ -53,6 +59,7 @@ class NotificationService {
   }
 
   static Future<void> _registerTokenForUser(String userId) async {
+    if (!_notificationsEnabled) return;
     try {
       final settings = await FirebaseMessaging.instance.requestPermission(
         alert: true,
@@ -77,6 +84,7 @@ class NotificationService {
   }
 
   static Future<void> _registerToken(String token) async {
+    if (!_notificationsEnabled) return;
     final userId =
         _registeredUserId ?? Supabase.instance.client.auth.currentUser?.id;
     if (userId == null || token.isEmpty) return;
@@ -89,6 +97,32 @@ class NotificationService {
       _registeredUserId = userId;
     } catch (e) {
       debugPrint('Could not save FCM token: $e');
+    }
+  }
+
+  static Future<void> setNotificationsEnabled(bool enabled) async {
+    final previousValue = _notificationsEnabled;
+    _notificationsEnabled = enabled;
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setBool('push_notifications_enabled', enabled);
+
+    final client = Supabase.instance.client;
+    try {
+      if (!enabled) {
+        await client.rpc(
+          'set_reel_notifications_enabled',
+          params: {'p_enabled': false},
+        );
+        _registeredUserId = null;
+        return;
+      }
+
+      final userId = client.auth.currentUser?.id;
+      if (userId != null) await _registerTokenForUser(userId);
+    } catch (_) {
+      _notificationsEnabled = previousValue;
+      await preferences.setBool('push_notifications_enabled', previousValue);
+      rethrow;
     }
   }
 

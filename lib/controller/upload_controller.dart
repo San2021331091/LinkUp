@@ -1,7 +1,5 @@
-import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:crypto/crypto.dart';
 import 'package:get/get.dart';
 import 'package:uuid/uuid.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
@@ -11,7 +9,6 @@ import 'package:vibely/utils/img_upload.dart';
 import 'package:video_compress/video_compress.dart';
 import 'package:video_thumbnail/video_thumbnail.dart';
 import 'package:dio/dio.dart' as dio;
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 class UploadController extends GetxController {
   RxBool isUploading = false.obs;
@@ -85,48 +82,24 @@ class UploadController extends GetxController {
     }
   }
 
-  /// CLOUDINARY CREDENTIALS
-  Map<String, String> _getCloudinaryCredentials() {
-    final cloudinaryUrl = dotenv.env['CLOUDINARY_URL'];
-
-    if (cloudinaryUrl == null || cloudinaryUrl.isEmpty) {
-      throw Exception("CLOUDINARY_URL missing in .env");
-    }
-
-    final uri = Uri.parse(cloudinaryUrl);
-    final userInfo = uri.userInfo.split(':');
-
-    if (userInfo.length != 2 || uri.host.isEmpty) {
-      throw Exception("Invalid CLOUDINARY_URL format");
-    }
-
-    return {
-      "apiKey": userInfo[0],
-      "apiSecret": userInfo[1],
-      "cloudName": uri.host,
-    };
-  }
-
   /// UPLOAD TO CLOUDINARY
   Future<String> uploadVideoToCloudinary({
     required File file,
     required String videoId,
   }) async {
     try {
-      final creds = _getCloudinaryCredentials();
-
-      final apiKey = creds["apiKey"]!;
-      final apiSecret = creds["apiSecret"]!;
-      final cloudName = creds["cloudName"]!;
-
-      final timestamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      final publicId = videoId;
-
-      final paramsToSign = "public_id=$publicId&timestamp=$timestamp";
-
-      final signature = sha1
-          .convert(utf8.encode(paramsToSign + apiSecret))
-          .toString();
+      final signingResponse = await SupabaseAuth.supabase.functions.invoke(
+        'sign-cloudinary-upload',
+        body: {'public_id': videoId},
+      );
+      final signingData = Map<String, dynamic>.from(
+        signingResponse.data as Map,
+      );
+      final apiKey = signingData['api_key'] as String;
+      final cloudName = signingData['cloud_name'] as String;
+      final timestamp = signingData['timestamp'].toString();
+      final publicId = signingData['public_id'] as String;
+      final signature = signingData['signature'] as String;
 
       final formData = dio.FormData.fromMap({
         "file": await dio.MultipartFile.fromFile(
@@ -134,7 +107,7 @@ class UploadController extends GetxController {
           filename: "$videoId.mp4",
         ),
         "api_key": apiKey,
-        "timestamp": timestamp.toString(),
+        "timestamp": timestamp,
         "public_id": publicId,
         "signature": signature,
       });
@@ -185,7 +158,7 @@ class UploadController extends GetxController {
   }
 
   /// SAVE TO SUPABASE
-  Future<void> saveVideoInformationToSupabaseDatabase({
+  Future<bool> saveVideoInformationToSupabaseDatabase({
     required String artistSongName,
     required String descriptionTags,
     required String videoFilePath,
@@ -250,6 +223,7 @@ class UploadController extends GetxController {
       );
 
       Get.offAll(() => const HomeScreen());
+      return true;
     } catch (e) {
       Get.snackbar(
         "Upload Failed",
@@ -259,6 +233,7 @@ class UploadController extends GetxController {
         colorText: Colors.white,
         duration: const Duration(seconds: 6),
       );
+      return false;
     } finally {
       isUploading.value = false;
     }

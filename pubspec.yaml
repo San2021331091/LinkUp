@@ -1,7 +1,7 @@
 name: vibely
 description: "A flutter based video sharing social network app made with flutter and supabase."
 publish_to: 'none' 
-version: 1.0.0+9
+version: 1.0.1+11
 
 environment:
   sdk: ^3.12.0
@@ -37,6 +37,7 @@ dependencies:
   crypto: ^3.0.7
   app_links: ^7.2.1
   flutter_sound: ^9.30.0
+  flutter_webrtc: ^1.7.0
 
    
 dev_dependencies:
@@ -48,6 +49,7 @@ flutter:
   uses-material-design: true
   assets:
     - .env
+    - assets/icon.png
 
 flutter_launcher_icons:
   android: true

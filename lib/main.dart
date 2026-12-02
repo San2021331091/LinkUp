@@ -11,10 +11,12 @@ import 'package:vibely/services/linkup_deep_link_service.dart';
 import 'package:vibely/services/notification_service.dart';
 import 'package:vibely/services/unity_ads_service.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:vibely/screens/home_screen.dart';
 import 'package:vibely/screens/reset_password_screen.dart';
 
 final AppLinks _appLinks = AppLinks();
+bool _authNavigationReady = false;
+bool _pendingPasswordRecovery = false;
+bool _pendingOAuthSignIn = false;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -49,7 +51,11 @@ Future<void> main() async {
   if (SupabaseAuth.maybeClient != null) {
     SupabaseAuth.supabase.auth.onAuthStateChange.listen((state) async {
       if (state.event == AuthChangeEvent.passwordRecovery) {
-        Get.offAll(() => const ResetPasswordScreen());
+        _pendingPasswordRecovery = true;
+        if (_authNavigationReady) {
+          Get.offAll(() => const ResetPasswordScreen());
+          _pendingPasswordRecovery = false;
+        }
         return;
       }
 
@@ -58,7 +64,11 @@ Future<void> main() async {
       }
       final provider = state.session!.user.appMetadata['provider'];
       if (provider == 'google' || provider == 'facebook') {
-        await AuthenticationController.instanceAuth.completeOAuthSignIn();
+        if (_authNavigationReady) {
+          await AuthenticationController.instanceAuth.completeOAuthSignIn();
+        } else {
+          _pendingOAuthSignIn = true;
+        }
       }
     });
 
@@ -92,6 +102,16 @@ Future<void> main() async {
   );
 
   runApp(const MyApp());
+  WidgetsBinding.instance.addPostFrameCallback((_) async {
+    _authNavigationReady = true;
+    if (_pendingPasswordRecovery) {
+      _pendingPasswordRecovery = false;
+      Get.offAll(() => const ResetPasswordScreen());
+    } else if (_pendingOAuthSignIn) {
+      _pendingOAuthSignIn = false;
+      await AuthenticationController.instanceAuth.completeOAuthSignIn();
+    }
+  });
 }
 
 Future<void> _handleDeepLink(Uri uri) async {

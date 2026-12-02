@@ -7,7 +7,7 @@ import 'package:vibely/models/user.dart';
 import 'package:vibely/screens/home_screen.dart';
 import 'package:vibely/screens/login_screen.dart';
 import 'package:vibely/utils/img_upload.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show OAuthProvider;
 
 class AuthenticationController extends GetxController {
   static AuthenticationController instanceAuth = Get.find();
@@ -173,7 +173,11 @@ class AuthenticationController extends GetxController {
           'uid': authUser.id,
           'name': displayName.isEmpty ? 'LinkUp user' : displayName,
           'email': email,
-          'image': metadata['avatar_url'] ?? metadata['picture'],
+          'image': metadata['avatar_url'] is String
+              ? metadata['avatar_url']
+              : metadata['picture'] is String
+              ? metadata['picture']
+              : null,
           'followers_count': 0,
           'following': <String>[],
         });

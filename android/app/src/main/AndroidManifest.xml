@@ -21,7 +21,7 @@
         android:usesCleartextTraffic="true">
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
-            android:value="admob app-id" />
+            android:value="your admob application id" />
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
             android:value="new_reels" />
@@ -41,7 +41,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- LinkUp profile App Links -->
+            <!-- LinkUp referral and profile App Links -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
 
@@ -49,8 +49,8 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="https"
-                    android:host="my app"
-                    android:pathPrefix="/p/" />
+                    android:host="new.linkupapp.com"
+                    android:pathPrefix="/" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -58,12 +58,11 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="linkup" android:host="profile" />
             </intent-filter>
-            <!-- Supabase OAuth and password recovery callback -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="linkup" android:host="auth-callback" />
+                <data android:scheme="linkup" android:host="referral" />
             </intent-filter>
         </activity>
         <meta-data

@@ -5,7 +5,9 @@ import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:vibely/screens/google_flow_screen.dart';
+import 'package:vibely/screens/live_stream_screen.dart';
 import 'package:vibely/screens/upload_form.dart';
+import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/services/device_video_picker.dart';
 
 class UploadVideoScreen extends StatefulWidget {
@@ -16,6 +18,144 @@ class UploadVideoScreen extends StatefulWidget {
 }
 
 class _UploadVideoScreenState extends State<UploadVideoScreen> {
+  bool _loadingLives = true;
+  bool _startingLiveStream = false;
+  List<Map<String, dynamic>> _liveStreams = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadLiveStreams();
+  }
+
+  Future<void> _loadLiveStreams() async {
+    try {
+      final rows = await SupabaseAuth.supabase
+          .from('live_streams')
+          .select('id, title, creator_id, created_at, playback_url')
+          .eq('status', 'live')
+          .order('created_at', ascending: false)
+          .limit(12);
+      if (!mounted) return;
+      setState(() {
+        _liveStreams = rows
+            .map((row) => Map<String, dynamic>.from(row as Map))
+            .toList();
+        _loadingLives = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingLives = false);
+    }
+  }
+
+  Future<void> _startLiveStream() async {
+    if (_startingLiveStream) return;
+    setState(() => _startingLiveStream = true);
+
+    try {
+      final titleController = TextEditingController();
+      final navigator = Navigator.of(context, rootNavigator: true);
+      String? title;
+      try {
+        final themes = InheritedTheme.capture(
+          from: context,
+          to: navigator.context,
+        );
+        final direction = Directionality.of(context);
+        final theme = Theme.of(context);
+        final media = MediaQuery.of(context);
+        final dialogRoute = DialogRoute<String>(
+          context: context,
+          themes: themes,
+          barrierDismissible: false,
+          builder: (dialogContext) => Directionality(
+            textDirection: direction,
+            child: Theme(
+              data: theme,
+              child: MediaQuery(
+                data: media,
+                child: AlertDialog(
+                  backgroundColor: const Color(0xFF14243A),
+                  title: Text(
+                    'Start a live stream',
+                    style: GoogleFonts.poppins(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  content: TextField(
+                    controller: titleController,
+                    autofocus: true,
+                    maxLength: 100,
+                    textCapitalization: TextCapitalization.sentences,
+                    style: GoogleFonts.poppins(color: Colors.white),
+                    decoration: InputDecoration(
+                      hintText: 'What are you sharing?',
+                      hintStyle: GoogleFonts.poppins(
+                        color: const Color(0xFF9EABC1),
+                      ),
+                      counterStyle: GoogleFonts.poppins(
+                        color: const Color(0xFF9EABC1),
+                      ),
+                      enabledBorder: const UnderlineInputBorder(
+                        borderSide: BorderSide(color: Color(0xFF52647F)),
+                      ),
+                      focusedBorder: const UnderlineInputBorder(
+                        borderSide: BorderSide(color: Color(0xFF4F7DFF)),
+                      ),
+                    ),
+                    onSubmitted: (value) =>
+                        Navigator.of(dialogContext).pop(value.trim()),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(dialogContext).pop(),
+                      child: Text(
+                        'Cancel',
+                        style: GoogleFonts.poppins(
+                          color: const Color(0xFFBAC7DF),
+                        ),
+                      ),
+                    ),
+                    FilledButton.icon(
+                      onPressed: () => Navigator.of(
+                        dialogContext,
+                      ).pop(titleController.text.trim()),
+                      icon: const Icon(Icons.wifi_tethering_rounded),
+                      label: Text('Continue', style: GoogleFonts.poppins()),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        title = await navigator.push<String>(dialogRoute);
+        // A route's result is returned when pop starts. Wait until the dialog
+        // has finished its exit transition and disposed its text field.
+        await dialogRoute.completed;
+      } finally {
+        titleController.dispose();
+      }
+      final cleanTitle = title?.trim() ?? '';
+      if (!mounted || cleanTitle.isEmpty) return;
+
+      await navigator.push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => LiveStreamHostScreen(title: cleanTitle),
+        ),
+      );
+      if (mounted) await _loadLiveStreams();
+    } finally {
+      if (mounted) setState(() => _startingLiveStream = false);
+    }
+  }
+
+  Future<void> _watchLiveStream(Map<String, dynamic> stream) async {
+    await Get.to(() => LiveStreamViewerScreen(stream: stream));
+    _loadLiveStreams();
+  }
+
   Future<void> _chooseVideo(ImageSource source) async {
     final video = await ImagePicker().pickVideo(source: source);
     if (video == null || !mounted) return;
@@ -28,9 +168,7 @@ class _UploadVideoScreenState extends State<UploadVideoScreen> {
     try {
       final video = await DeviceVideoPicker().pickFromStorage();
       if (video == null || !mounted) return;
-      await Get.to(
-        () => UploadForm(videoFile: video, videoPath: video.path),
-      );
+      await Get.to(() => UploadForm(videoFile: video, videoPath: video.path));
     } catch (error) {
       if (mounted) {
         Get.snackbar(
@@ -111,7 +249,188 @@ class _UploadVideoScreenState extends State<UploadVideoScreen> {
                   height: 1.5,
                 ),
               ),
-              const SizedBox(height: 26),
+              const SizedBox(height: 18),
+              Container(
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF642B4A), Color(0xFF29244F)],
+                  ),
+                  borderRadius: BorderRadius.circular(22),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.1),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFF3E67).withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(15),
+                      ),
+                      child: const Icon(
+                        Icons.wifi_tethering_rounded,
+                        color: Color(0xFFFF7A91),
+                      ),
+                    ),
+                    const SizedBox(width: 13),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Go live now',
+                            style: GoogleFonts.poppins(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Text(
+                            'Stream live with your camera and microphone.',
+                            style: GoogleFonts.poppins(
+                              color: const Color(0xFFD0DAEE),
+                              fontSize: 11,
+                              height: 1.4,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton.filled(
+                      tooltip: 'Start live stream',
+                      onPressed: _startingLiveStream ? null : _startLiveStream,
+                      style: IconButton.styleFrom(
+                        backgroundColor: const Color(0xFFFF3E67),
+                        foregroundColor: Colors.white,
+                        fixedSize: const Size(48, 48),
+                      ),
+                      icon: _startingLiveStream
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.play_arrow_rounded),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 18),
+              Container(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF101B33),
+                  borderRadius: BorderRadius.circular(22),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.09),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          'Live now',
+                          style: GoogleFonts.poppins(
+                            color: Colors.white,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: const BoxDecoration(
+                            color: Color(0xFFFF3E67),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const Spacer(),
+                        IconButton(
+                          tooltip: 'Refresh live streams',
+                          onPressed: _loadLiveStreams,
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(
+                            Icons.refresh_rounded,
+                            color: Color(0xFFBAC7DF),
+                            size: 20,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (_loadingLives)
+                      const SizedBox(
+                        height: 44,
+                        child: Center(
+                          child: SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(
+                              color: Colors.white,
+                              strokeWidth: 2,
+                            ),
+                          ),
+                        ),
+                      )
+                    else if (_liveStreams.isEmpty)
+                      Text(
+                        'No creators are live right now. Start your own stream.',
+                        style: GoogleFonts.poppins(
+                          color: const Color(0xFFBAC7DF),
+                          fontSize: 12,
+                        ),
+                      )
+                    else
+                      SizedBox(
+                        height: 48,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: _liveStreams.length,
+                          separatorBuilder: (_, _) => const SizedBox(width: 8),
+                          itemBuilder: (context, index) {
+                            final stream = _liveStreams[index];
+                            return ActionChip(
+                              avatar: const Icon(
+                                Icons.play_circle_fill_rounded,
+                                color: Color(0xFFFF647F),
+                                size: 19,
+                              ),
+                              label: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 210,
+                                ),
+                                child: Text(
+                                  stream['title']?.toString() ?? 'Live stream',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: GoogleFonts.poppins(
+                                    color: Colors.white,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ),
+                              backgroundColor: const Color(0xFF263654),
+                              side: BorderSide.none,
+                              onPressed: () => _watchLiveStream(stream),
+                            );
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 18),
               Container(
                 padding: const EdgeInsets.all(22),
                 decoration: BoxDecoration(
@@ -121,7 +440,9 @@ class _UploadVideoScreenState extends State<UploadVideoScreen> {
                     colors: [Color(0xFF243D78), Color(0xFF17264A)],
                   ),
                   borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.1),
+                  ),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -185,7 +506,9 @@ class _UploadVideoScreenState extends State<UploadVideoScreen> {
                 decoration: BoxDecoration(
                   color: const Color(0xFF101B33),
                   borderRadius: BorderRadius.circular(22),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.09)),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.09),
+                  ),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,

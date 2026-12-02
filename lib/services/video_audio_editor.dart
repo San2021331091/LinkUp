@@ -29,4 +29,17 @@ class VideoAudioEditor {
     }
     return outputFile;
   }
+
+  Future<File?> pickAudioFromDevice() async {
+    if (!Platform.isAndroid) {
+      throw UnsupportedError('Choosing audio files is currently Android-only.');
+    }
+    final path = await _channel.invokeMethod<String>('pickAudioFromDevice');
+    if (path == null || path.isEmpty) return null;
+    final audioFile = File(path);
+    if (!await audioFile.exists() || await audioFile.length() == 0) {
+      throw StateError('The selected audio file could not be opened.');
+    }
+    return audioFile;
+  }
 }

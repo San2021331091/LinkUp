@@ -1,7 +1,5 @@
 import 'dart:async';
-import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:vibely/controller/video_feed_controller.dart';
@@ -182,9 +180,10 @@ class _VideoPlayerItemState extends State<VideoPlayerItem>
 
       nextController = VideoPlayerController.networkUrl(
         uri,
-        viewType: defaultTargetPlatform == TargetPlatform.android
-            ? VideoViewType.platformView
-            : VideoViewType.textureView,
+        // Keep video on Flutter's texture surface. Android platform views can
+        // render black when clipped and scaled inside the full-screen reel
+        // layout while playback time continues to advance.
+        viewType: VideoViewType.textureView,
       );
       await nextController.initialize();
 
@@ -501,8 +500,9 @@ class _VideoPlayerItemState extends State<VideoPlayerItem>
     final ctrl = _controller!;
     final rawSize = ctrl.value.size;
     final hasValidDimensions = rawSize.width > 0 && rawSize.height > 0;
-    final fallbackRatio = ctrl.value.aspectRatio > 0
-        ? ctrl.value.aspectRatio
+    final reportedRatio = ctrl.value.aspectRatio;
+    final fallbackRatio = reportedRatio.isFinite && reportedRatio > 0
+        ? reportedRatio
         : (9 / 16);
     final videoWidth = hasValidDimensions ? rawSize.width : fallbackRatio * 100;
     final videoHeight = hasValidDimensions ? rawSize.height : 100.0;
@@ -512,7 +512,7 @@ class _VideoPlayerItemState extends State<VideoPlayerItem>
       builder: (context, constraints) {
         final maxW = constraints.maxWidth;
         final maxH = constraints.maxHeight;
-        final containerRatio = (maxH > 0) ? (maxW / maxH) : (9 / 16);
+        final containerRatio = maxH > 0 && maxW > 0 ? maxW / maxH : (9 / 16);
 
         // Preserve full frame without severe cropping for landscape videos on
         // portrait screens or portrait videos inside wide landscape containers.
@@ -520,24 +520,14 @@ class _VideoPlayerItemState extends State<VideoPlayerItem>
             (videoRatio > 1.05 && containerRatio < 0.95) ||
             (videoRatio < 0.9 && containerRatio > 1.15);
 
-        final fit = isMismatchOrientation ? BoxFit.contain : BoxFit.cover;
-        final scale = fit == BoxFit.cover
-            ? math.max(maxW / videoWidth, maxH / videoHeight)
-            : math.min(maxW / videoWidth, maxH / videoHeight);
-        final renderWidth = videoWidth * scale;
-        final renderHeight = videoHeight * scale;
-
-        return ClipRect(
-          child: OverflowBox(
-            alignment: Alignment.center,
-            minWidth: renderWidth,
-            maxWidth: renderWidth,
-            minHeight: renderHeight,
-            maxHeight: renderHeight,
-            child: AspectRatio(
-              aspectRatio: videoRatio,
-              child: VideoPlayer(ctrl),
-            ),
+        return FittedBox(
+          fit: isMismatchOrientation ? BoxFit.contain : BoxFit.cover,
+          alignment: Alignment.center,
+          clipBehavior: Clip.hardEdge,
+          child: SizedBox(
+            width: videoWidth,
+            height: videoHeight,
+            child: VideoPlayer(ctrl),
           ),
         );
       },
