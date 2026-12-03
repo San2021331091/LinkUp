@@ -121,7 +121,8 @@ dart tool/prepare_client_config.dart
 - Apply all checked-in migrations with `supabase db push` after the existing
   application schema. They create the live catalog and support inbox policies,
   and add `public.videos` to Supabase Realtime so connected For You feeds
-  receive new uploads. The For You feed displays newest videos first.
+  show new uploads at the top. Pull-to-refresh reshuffles the For You feed;
+  after a user publishes a video, their new upload is placed first once.
   In Supabase Auth, grant support agents the `admin` role through
   `app_metadata.role`. Agents with an existing session should sign in again
   after their role changes.

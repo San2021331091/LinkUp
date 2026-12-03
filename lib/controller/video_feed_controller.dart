@@ -193,8 +193,11 @@ class VideoFeedController extends GetxController {
   // FETCH ALL VIDEOS (FOR YOU)
   // ============================================================
 
-  /// Fetch all videos in newest-first order.
-  Future<void> fetchVideos({bool forceRefresh = false}) async {
+  /// Fetch videos in a new random order, optionally showing a fresh upload first.
+  Future<void> fetchVideos({
+    bool forceRefresh = false,
+    String? prioritizeVideoId,
+  }) async {
     if (!forceRefresh && _hasLoadedForYou && forYouVideos.isNotEmpty) {
       return;
     }
@@ -215,6 +218,16 @@ class VideoFeedController extends GetxController {
           .map((e) => Video.fromJson(e))
           .where((video) => !_deletedVideoIds.contains(video.id))
           .toList();
+
+      videoList.shuffle(Random());
+      if (prioritizeVideoId != null) {
+        final priorityIndex = videoList.indexWhere(
+          (video) => video.id == prioritizeVideoId,
+        );
+        if (priorityIndex > 0) {
+          videoList.insert(0, videoList.removeAt(priorityIndex));
+        }
+      }
 
       forYouVideos.assignAll(videoList);
       forYouPageIndex.value = 0;

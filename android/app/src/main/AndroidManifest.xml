@@ -21,7 +21,7 @@
         android:usesCleartextTraffic="true">
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
-            android:value="your_admob_app_id" />
+            android:value="my admob id" />
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
             android:value="new_reels" />
@@ -55,7 +55,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="https"
-                    android:host="my netlify app domain"
+                    android:host="your hostname"
                     android:pathPrefix="/" />
             </intent-filter>
             <intent-filter>

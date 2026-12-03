@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -233,7 +234,6 @@ class _UploadFormState extends State<UploadForm> {
         videoFilePath: editedVideo?.path ?? _activeVideoFile.path,
         context: context,
       );
-
     } catch (error) {
       Get.snackbar(
         "Video Editing Failed",
@@ -344,25 +344,37 @@ class _UploadFormState extends State<UploadForm> {
   }
 
   Widget _buildVideoPreview(Size size) {
+    final controller = playerController;
+    final aspectRatio =
+        isVideoInitialized &&
+            controller != null &&
+            controller.value.aspectRatio.isFinite &&
+            controller.value.aspectRatio > 0
+        ? controller.value.aspectRatio
+        : 9 / 16;
+    final previewHeight = math
+        .min(size.height * 0.52, (size.width - 32) / aspectRatio)
+        .toDouble();
+
     return ClipRRect(
       borderRadius: BorderRadius.circular(26),
       child: SizedBox(
-        height: size.height * 0.52,
+        height: previewHeight,
         width: double.infinity,
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // Cover-cropped video
+            ColoredBox(color: Colors.black),
             if (isVideoInitialized)
               GestureDetector(
                 onTap: togglePlay,
                 child: FittedBox(
-                  fit: BoxFit.cover,
+                  fit: BoxFit.contain,
                   clipBehavior: Clip.hardEdge,
                   child: SizedBox(
-                    width: playerController!.value.size.width,
-                    height: playerController!.value.size.height,
-                    child: VideoPlayer(playerController!),
+                    width: controller!.value.size.width,
+                    height: controller.value.size.height,
+                    child: VideoPlayer(controller),
                   ),
                 ),
               )

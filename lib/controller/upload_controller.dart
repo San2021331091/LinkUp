@@ -166,7 +166,10 @@ class UploadController extends GetxController {
       }
 
       if (Get.isRegistered<VideoFeedController>()) {
-        await Get.find<VideoFeedController>().fetchVideos(forceRefresh: true);
+        await Get.find<VideoFeedController>().fetchVideos(
+          forceRefresh: true,
+          prioritizeVideoId: videoId,
+        );
       }
 
       // The Edge Function verifies the signed-in uploader and fans out the
