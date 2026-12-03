@@ -3,30 +3,32 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_sound/flutter_sound.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:vibely/models/audius_track.dart';
-import 'package:vibely/services/audius_music_service.dart';
+import 'package:vibely/models/jamendo_track.dart';
+import 'package:vibely/services/jamendo_music_service.dart';
 
-class AudiusTrackPickerSheet extends StatefulWidget {
-  const AudiusTrackPickerSheet({super.key});
+class JamendoTrackPickerSheet extends StatefulWidget {
+  const JamendoTrackPickerSheet({super.key});
 
   @override
-  State<AudiusTrackPickerSheet> createState() => _AudiusTrackPickerSheetState();
+  State<JamendoTrackPickerSheet> createState() => _JamendoTrackPickerSheetState();
 }
 
-class _AudiusTrackPickerSheetState extends State<AudiusTrackPickerSheet> {
+class _JamendoTrackPickerSheetState extends State<JamendoTrackPickerSheet> {
   final TextEditingController _searchController = TextEditingController();
 
-  final AudiusMusicService _musicService = AudiusMusicService();
+  final JamendoMusicService _musicService = JamendoMusicService();
 
   final FlutterSoundPlayer _previewPlayer = FlutterSoundPlayer();
 
-  List<AudiusTrack> _tracks = const [];
+  List<JamendoTrack> _tracks = const [];
 
   String? _errorMessage;
 
   String? _previewingTrackId;
 
   String? _loadingPreviewTrackId;
+
+  final Map<String, Uri> _previewUris = {};
 
   bool _isLoading = false;
 
@@ -69,7 +71,7 @@ class _AudiusTrackPickerSheetState extends State<AudiusTrackPickerSheet> {
     }
   }
 
-  Future<void> _togglePreview(AudiusTrack track) async {
+  Future<void> _togglePreview(JamendoTrack track) async {
     if (!_isPreviewPlayerReady || _loadingPreviewTrackId != null) {
       return;
     }
@@ -92,7 +94,9 @@ class _AudiusTrackPickerSheetState extends State<AudiusTrackPickerSheet> {
         await _previewPlayer.stopPlayer();
       }
 
-      final streamUri = await _musicService.getPreviewStreamUri(track);
+      final streamUri = _previewUris[track.id] ??
+          await _musicService.getPreviewStreamUri(track);
+      _previewUris[track.id] = streamUri;
 
       if (!mounted) {
         return;
@@ -159,7 +163,7 @@ class _AudiusTrackPickerSheetState extends State<AudiusTrackPickerSheet> {
         _tracks = tracks;
 
         if (tracks.isEmpty) {
-          _errorMessage = 'No Audius tracks found. Try another search.';
+          _errorMessage = 'No downloadable tracks matched. Try another search.';
         }
       });
     } catch (error) {
@@ -168,7 +172,7 @@ class _AudiusTrackPickerSheetState extends State<AudiusTrackPickerSheet> {
       }
 
       setState(() {
-        _errorMessage = 'Could not search Audius: $error';
+        _errorMessage = 'Could not search Jamendo: $error';
       });
     } finally {
       if (mounted && requestId == _searchRequestId) {
@@ -182,18 +186,6 @@ class _AudiusTrackPickerSheetState extends State<AudiusTrackPickerSheet> {
     final remainingSeconds = (seconds % 60).toString().padLeft(2, '0');
 
     return '$minutes:$remainingSeconds';
-  }
-
-  String _licenseStatus(AudiusTrack track) {
-    if (track.license.isEmpty) {
-      return 'License not specified';
-    }
-
-    if (track.canBeAddedToVideo) {
-      return 'Reuse-friendly license';
-    }
-
-    return 'License: ${track.license}';
   }
 
   @override
@@ -220,7 +212,7 @@ class _AudiusTrackPickerSheetState extends State<AudiusTrackPickerSheet> {
               const SizedBox(height: 6),
 
               Text(
-                'Explore Audius tracks regardless of license or download status. Check usage rights before using music in published videos.',
+                'Choose a downloadable track to add to your video. Artist and license credits are included.',
                 style: GoogleFonts.poppins(
                   color: const Color(0xFFBAC7DF),
                   fontSize: 12,
@@ -239,7 +231,7 @@ class _AudiusTrackPickerSheetState extends State<AudiusTrackPickerSheet> {
                       onSubmitted: (_) => _search(),
                       style: const TextStyle(color: Colors.white),
                       decoration: InputDecoration(
-                        hintText: 'Search Audius',
+                        hintText: 'Search Jamendo',
                         prefixIcon: const Icon(Icons.search_rounded),
                         filled: true,
                         fillColor: Colors.white.withValues(alpha: 0.07),
@@ -271,7 +263,7 @@ class _AudiusTrackPickerSheetState extends State<AudiusTrackPickerSheet> {
                     : _tracks.isEmpty
                     ? Center(
                         child: Text(
-                          _errorMessage ?? 'Search Audius to discover music.',
+                          _errorMessage ?? 'Search Jamendo to discover music.',
                           textAlign: TextAlign.center,
                           style: GoogleFonts.poppins(
                             color: const Color(0xFFBAC7DF),
@@ -288,21 +280,13 @@ class _AudiusTrackPickerSheetState extends State<AudiusTrackPickerSheet> {
                         itemBuilder: (context, index) {
                           final track = _tracks[index];
 
-                          final licenseStatus = _licenseStatus(track);
+                          final licenseStatus = track.licenseLabel;
                           final isPreviewing = _previewingTrackId == track.id;
                           final isLoadingPreview =
                               _loadingPreviewTrackId == track.id;
 
                           return ListTile(
-                            enabled: track.id.isNotEmpty,
-
-                            // Every track with a valid ID
-                            // can be selected.
-                            onTap: track.id.isNotEmpty
-                                ? () {
-                                    Navigator.of(context).pop(track);
-                                  }
-                                : null,
+                            onTap: () => Navigator.of(context).pop(track),
 
                             contentPadding: const EdgeInsets.symmetric(
                               horizontal: 4,
@@ -327,7 +311,9 @@ class _AudiusTrackPickerSheetState extends State<AudiusTrackPickerSheet> {
                             ),
 
                             subtitle: Text(
-                              '${track.artist} · $licenseStatus',
+                              track.isDownloadable
+                                  ? '${track.artist} · $licenseStatus'
+                                  : '${track.artist} · Preview only',
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
@@ -348,7 +334,7 @@ class _AudiusTrackPickerSheetState extends State<AudiusTrackPickerSheet> {
                                         : 'Preview ${track.title}',
                                     onPressed:
                                         !_isPreviewPlayerReady ||
-                                            _loadingPreviewTrackId != null
+                                                _loadingPreviewTrackId != null
                                         ? null
                                         : () => _togglePreview(track),
                                     icon: isLoadingPreview
@@ -373,10 +359,10 @@ class _AudiusTrackPickerSheetState extends State<AudiusTrackPickerSheet> {
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     children: [
                                       const Icon(
-                                        Icons.add_circle_outline_rounded,
-                                        color: Color(0xFF93C5FD),
-                                        size: 19,
-                                      ),
+                                          Icons.add_circle_outline_rounded,
+                                          color: Color(0xFF93C5FD),
+                                          size: 19,
+                                        ),
                                       const SizedBox(height: 3),
                                       Text(
                                         _duration(track.durationSeconds),

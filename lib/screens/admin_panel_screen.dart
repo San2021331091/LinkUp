@@ -1,5 +1,8 @@
 import 'package:vibely/screens/support_inbox_screen.dart';
 import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+import 'package:vibely/controller/profile_controller.dart';
+import 'package:vibely/controller/video_feed_controller.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/widgets/video_post_edit_dialog.dart';
@@ -651,10 +654,19 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
     );
     if (!confirmed) return;
     await _runAdminMutation(() async {
+      final id = _asString(video['id']);
       await SupabaseAuth.supabase.rpc(
         'admin_delete_video',
-        params: {'p_video_id': _asString(video['id'])},
+        params: {'p_video_id': id},
       );
+      if (mounted) setState(() => _videos.removeWhere((row) => row['id'] == id));
+      final owner = _asString(video['user_id']);
+      if (Get.isRegistered<ProfileController>(tag: owner)) {
+        Get.find<ProfileController>(tag: owner).removeDeletedVideo(id);
+      }
+      if (Get.isRegistered<VideoFeedController>()) {
+        Get.find<VideoFeedController>().removeDeletedVideo(id);
+      }
     });
   }
 

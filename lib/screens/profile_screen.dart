@@ -124,7 +124,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Delete'),
+            child: const Text('Delete',style: TextStyle(color:Colors.white),),
           ),
         ],
       ),
@@ -640,6 +640,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         itemBuilder: (context, index) {
                           final video = controller.videos[index];
                           return ClipRRect(
+                            key: ValueKey(video.id),
                             borderRadius: BorderRadius.circular(12),
                             child: Stack(
                               fit: StackFit.expand,

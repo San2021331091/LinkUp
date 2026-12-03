@@ -43,12 +43,7 @@ Deno.serve(async (request) => {
       defaultKeyFromEnvironment('SUPABASE_PUBLISHABLE_KEYS');
     const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ??
       defaultKeyFromEnvironment('SUPABASE_SECRET_KEYS');
-    const cloudflareAccountId = Deno.env.get('CLOUDFLARE_ACCOUNT_ID');
-    const cloudflareApiToken = Deno.env.get('CLOUDFLARE_API_TOKEN');
-    if (
-      !supabaseUrl || !anonKey || !serviceRoleKey || !cloudflareAccountId ||
-      !cloudflareApiToken
-    ) {
+    if (!supabaseUrl || !anonKey || !serviceRoleKey) {
       throw new Error('Required live-stream secrets are missing');
     }
 
@@ -73,7 +68,7 @@ Deno.serve(async (request) => {
     });
     const { data: stream, error: selectError } = await admin
       .from('live_streams')
-      .select('cloudflare_input_id, status')
+      .select('status')
       .eq('id', id)
       .eq('creator_id', user.id)
       .maybeSingle();
@@ -89,17 +84,6 @@ Deno.serve(async (request) => {
         .eq('id', id)
         .eq('creator_id', user.id);
       if (updateError) throw updateError;
-    }
-
-    const cloudflareUrl =
-      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cloudflareAccountId)}/stream/live_inputs/${encodeURIComponent(stream.cloudflare_input_id)}`;
-    const cloudflareResponse = await fetch(cloudflareUrl, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${cloudflareApiToken}` },
-    });
-    if (!cloudflareResponse.ok && cloudflareResponse.status !== 404) {
-      console.error('Cloudflare live input cleanup failed', cloudflareResponse.status);
-      return jsonResponse({ error: 'Stream ended, but provider cleanup failed' }, 502);
     }
 
     return jsonResponse({ ended: true });

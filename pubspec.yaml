@@ -38,6 +38,7 @@ dependencies:
   app_links: ^7.2.1
   flutter_sound: ^9.30.0
   flutter_webrtc: ^1.7.0
+  web_socket_channel: ^3.0.3
 
    
 dev_dependencies:

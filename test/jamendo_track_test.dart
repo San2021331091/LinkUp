@@ -1,10 +1,26 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:vibely/models/audius_track.dart';
+import 'package:vibely/models/jamendo_track.dart';
+import 'package:vibely/services/jamendo_music_service.dart';
 
 void main() {
-  group('AudiusTrack.canBeAddedToVideo', () {
+  test('unavailable downloads are rejected before making a request', () async {
+    for (final metadata in [
+      {'is_downloadable': false},
+      {'is_downloadable': true, 'is_download_gated': true},
+      {'is_downloadable': true, 'access': {'download': false}},
+    ]) {
+      final track = JamendoTrack.fromJson({'id': 'preview-only', ...metadata});
+      expect(track.isDownloadable, isFalse);
+      await expectLater(
+        JamendoMusicService().downloadTrack(track),
+        throwsA(isA<JamendoDownloadException>()),
+      );
+    }
+  });
+
+  group('JamendoTrack.canBeAddedToVideo', () {
     test('allows downloadable Creative Commons Attribution tracks', () {
-      final track = AudiusTrack.fromJson({
+      final track = JamendoTrack.fromJson({
         'id': 'track-1',
         'title': 'Licensed track',
         'duration': 90,
@@ -16,11 +32,11 @@ void main() {
 
       expect(track.canBeAddedToVideo, isTrue);
       expect(track.artist, 'Artist');
-      expect(track.attributionUrl, 'https://audius.co/artist/licensed-track');
+      expect(track.attributionUrl, 'https://jamendo.co/artist/licensed-track');
     });
 
     test('rejects all-rights-reserved and non-downloadable tracks', () {
-      const allRightsReserved = AudiusTrack(
+      const allRightsReserved = JamendoTrack(
         id: 'track-2',
         title: 'Protected track',
         artist: 'Artist',
@@ -29,7 +45,7 @@ void main() {
         permalink: '/artist/protected-track',
         isDownloadable: true,
       );
-      const notDownloadable = AudiusTrack(
+      const notDownloadable = JamendoTrack(
         id: 'track-3',
         title: 'Unavailable track',
         artist: 'Artist',

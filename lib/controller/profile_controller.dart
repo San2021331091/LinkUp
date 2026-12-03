@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/controller/authentication_controller.dart';
+import 'package:vibely/controller/video_feed_controller.dart';
 import 'package:vibely/models/user.dart';
 import 'package:vibely/models/video.dart';
 
@@ -16,6 +17,7 @@ class ProfileController extends GetxController {
   final followers = 0.obs;
   final likes = 0.obs;
   final videos = <Video>[].obs;
+  final _deletedVideoIds = <String>{};
 
   final _authenticationController = Get.put(AuthenticationController());
 
@@ -62,7 +64,10 @@ class ProfileController extends GetxController {
           .eq("user_id", userId)
           .order("created_at", ascending: false);
 
-      videos.value = (data as List).map((v) => Video.fromJson(v)).toList();
+      videos.value = (data as List)
+          .map((v) => Video.fromJson(v))
+          .where((video) => !_deletedVideoIds.contains(video.id))
+          .toList();
     } catch (e) {
       debugPrint("fetchVideos error: $e");
       videos.clear();
@@ -93,7 +98,15 @@ class ProfileController extends GetxController {
       'delete_own_video',
       params: {'p_video_id': videoId},
     );
-    await fetchVideos();
+    removeDeletedVideo(videoId);
+    if (Get.isRegistered<VideoFeedController>()) {
+      Get.find<VideoFeedController>().removeDeletedVideo(videoId);
+    }
+  }
+
+  void removeDeletedVideo(String videoId) {
+    _deletedVideoIds.add(videoId);
+    videos.removeWhere((video) => video.id == videoId);
     calculateLikes();
   }
 

@@ -1,12 +1,13 @@
 import 'package:supabase_flutter/supabase_flutter.dart' show FunctionException;
 import 'dart:async';
 
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:get/get.dart' hide navigator;
 import 'package:google_fonts/google_fonts.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
+import 'package:vibely/services/live_signaling_service.dart';
 
 const _liveBackground = Color(0xFF001527);
 const _liveAccent = Color(0xFFFF3E67);
@@ -31,6 +32,11 @@ Future<void> _waitForIceGathering(RTCPeerConnection peer) async {
   peer.onIceGatheringState = null;
 }
 
+List<Map<String, dynamic>> _parseIceServers(dynamic raw) {
+  if (raw is! List) throw StateError('The signaling server did not provide ICE servers.');
+  return raw.whereType<Map>().map((server) => Map<String, dynamic>.from(server)).toList();
+}
+
 class LiveStreamHostScreen extends StatefulWidget {
   const LiveStreamHostScreen({super.key, required this.title});
 
@@ -42,19 +48,16 @@ class LiveStreamHostScreen extends StatefulWidget {
 
 class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
   final RTCVideoRenderer _cameraRenderer = RTCVideoRenderer();
-  final Dio _http = Dio(
-    BaseOptions(
-      connectTimeout: const Duration(seconds: 12),
-      receiveTimeout: const Duration(seconds: 18),
-    ),
-  );
   late final Future<void> _rendererInitialization;
-  RTCPeerConnection? _peer;
+  final Map<String, RTCPeerConnection> _viewerPeers = {};
+  LiveSignalingClient? _signaling;
+  StreamSubscription<Map<String, dynamic>>? _signalingSubscription;
+  Completer<Map<String, dynamic>>? _joinedCompleter;
+  List<Map<String, dynamic>> _iceServers = const [];
   MediaStream? _cameraStream;
   MediaStreamTrack? _cameraTrack;
   MediaStreamTrack? _microphoneTrack;
   String? _liveStreamId;
-  String? _publishResourceUrl;
   String? _error;
   bool _busy = true;
   bool _isLive = false;
@@ -98,107 +101,41 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
         throw StateError('Camera and microphone are required to go live.');
       }
 
-      final peer = await createPeerConnection({
-        'iceServers': [
-          {'urls': 'stun:stun.l.google.com:19302'},
-        ],
-      });
-      if (!mounted || _ending) {
-        await peer.close();
-        await peer.dispose();
-        return;
-      }
-      _peer = peer;
-      final connected = Completer<void>();
-      peer.onConnectionState = (state) {
-        if (!mounted || _ending) return;
-        if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected &&
-            !connected.isCompleted) {
-          connected.complete();
-        } else if (state ==
-            RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-          if (!connected.isCompleted) {
-            connected.complete();
-          } else if (_isLive) {
-            _cleanupPublisher(endOnServer: true);
-            setState(() {
-              _isLive = false;
-              _error = 'Connection to the live service was lost.';
-            });
-          }
-        }
-      };
-      for (final track in cameraStream.getTracks()) {
-        await peer.addTrack(track, cameraStream);
-      }
-
-      final offer = await peer.createOffer();
-      final iceComplete = _waitForIceGathering(peer);
-      await peer.setLocalDescription(offer);
-      await iceComplete;
-      final localDescription = await peer.getLocalDescription();
-      final sdp = localDescription?.sdp;
-      if (sdp == null || sdp.isEmpty) {
-        throw StateError('Could not prepare the camera stream.');
-      }
-
       final created = await SupabaseAuth.supabase.functions.invoke(
         'create-live-stream',
         body: {'title': widget.title},
       );
       final details = Map<String, dynamic>.from(created.data as Map);
       _liveStreamId = details['id'] as String?;
-      final publishUrl = details['publish_url'] as String?;
-      if (!mounted || _ending) {
-        await _cleanupPublisher(endOnServer: true);
-        return;
+      final streamId = _liveStreamId;
+      final serverUrl = dotenv.env['LIVE_SIGNALING_URL']?.trim();
+      final accessToken = SupabaseAuth.supabase.auth.currentSession?.accessToken;
+      if (streamId == null || streamId.isEmpty || serverUrl == null || serverUrl.isEmpty || accessToken == null) {
+        throw StateError('Live signaling is not configured. Set LIVE_SIGNALING_URL and sign in again.');
       }
-      if (_liveStreamId == null || publishUrl == null) {
-        throw StateError(
-          'The live service returned incomplete stream details.',
-        );
-      }
-
-      final publishResponse = await _http.post<String>(
-        publishUrl,
-        data: sdp,
-        options: Options(
-          contentType: 'application/sdp',
-          responseType: ResponseType.plain,
-          headers: const {'Accept': 'application/sdp'},
-          validateStatus: (status) => status != null && status < 500,
-        ),
+      final joined = Completer<Map<String, dynamic>>();
+      _joinedCompleter = joined;
+      _signaling = await LiveSignalingClient.connect(
+        serverUrl: serverUrl,
+        accessToken: accessToken,
+        roomId: streamId,
+        role: 'host',
       );
-      final answerSdp = publishResponse.data;
-      if ((publishResponse.statusCode ?? 500) >= 300 ||
-          answerSdp == null ||
-          answerSdp.isEmpty) {
-        throw StateError('The live service rejected the camera connection.');
-      }
-      final resourceLocation = publishResponse.headers.value('location');
-      if (resourceLocation != null) {
-        _publishResourceUrl = Uri.parse(
-          publishUrl,
-        ).resolve(resourceLocation).toString();
-      }
-      await peer.setRemoteDescription(
-        RTCSessionDescription(answerSdp, 'answer'),
+      _signalingSubscription = _signaling!.messages.listen(
+        _handleHostSignal,
+        onError: (Object error) {
+          if (!joined.isCompleted) joined.completeError(error);
+        },
+        onDone: () {
+          if (!joined.isCompleted) joined.completeError(StateError('Signaling connection closed.'));
+          if (mounted && _isLive && !_ending) {
+            setState(() { _isLive = false; _error = 'Connection to the live service was lost.'; });
+          }
+        },
       );
-      if (!mounted || _ending) {
-        await _cleanupPublisher(endOnServer: true);
-        return;
-      }
-      await connected.future.timeout(
-        const Duration(seconds: 20),
-        onTimeout: () => throw StateError(
-          'The live connection timed out. Check your network and retry.',
-        ),
-      );
+      final hello = await joined.future.timeout(const Duration(seconds: 15));
+      _iceServers = _parseIceServers(hello['ice_servers']);
       if (!mounted || _ending) return;
-      if (peer.connectionState !=
-          RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
-        throw StateError('Could not connect to the live service.');
-      }
 
       await SupabaseAuth.supabase.functions.invoke(
         'activate-live-stream',
@@ -237,9 +174,6 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
       }
       return 'The live service returned an error (${error.status}).';
     }
-    if (error is DioException) {
-      return 'Could not reach the live video provider. Check your connection and retry.';
-    }
     final message = error.toString();
     if (message.contains('Permission') || message.contains('permission')) {
       return 'Allow camera and microphone access to start a live stream.';
@@ -247,6 +181,67 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
     return message
         .replaceFirst('Exception: ', '')
         .replaceFirst('Bad state: ', '');
+  }
+
+  void _handleHostSignal(Map<String, dynamic> message) {
+    switch (message['type']) {
+      case 'joined':
+        final completer = _joinedCompleter;
+        if (completer != null && !completer.isCompleted) completer.complete(message);
+        break;
+      case 'viewer_joined':
+        final viewerId = message['viewer_id']?.toString();
+        if (viewerId != null && viewerId.isNotEmpty) unawaited(_offerToViewer(viewerId));
+        break;
+      case 'answer':
+        final viewerId = message['viewer_id']?.toString();
+        final sdp = message['sdp']?.toString();
+        final peer = viewerId == null ? null : _viewerPeers[viewerId];
+        if (peer != null && sdp != null && sdp.isNotEmpty) {
+          unawaited(peer.setRemoteDescription(RTCSessionDescription(sdp, 'answer')));
+        }
+        break;
+      case 'viewer_left':
+        final viewerId = message['viewer_id']?.toString();
+        final peer = viewerId == null ? null : _viewerPeers.remove(viewerId);
+        if (peer != null) unawaited(_disposePeer(peer));
+        break;
+      case 'error':
+        final completer = _joinedCompleter;
+        final error = StateError(message['error']?.toString() ?? 'Signaling failed.');
+        if (completer != null && !completer.isCompleted) {
+          completer.completeError(error);
+        } else if (mounted) setState(() => _error = error.message);
+        break;
+    }
+  }
+
+  Future<void> _offerToViewer(String viewerId) async {
+    if (_viewerPeers.containsKey(viewerId) || _cameraStream == null || _ending) return;
+    try {
+      final peer = await createPeerConnection({'iceServers': _iceServers});
+      _viewerPeers[viewerId] = peer;
+      for (final track in _cameraStream!.getTracks()) {
+        await peer.addTrack(track, _cameraStream!);
+      }
+      final offer = await peer.createOffer();
+      final iceComplete = _waitForIceGathering(peer);
+      await peer.setLocalDescription(offer);
+      await iceComplete;
+      final local = await peer.getLocalDescription();
+      final sdp = local?.sdp;
+      if (sdp == null || sdp.isEmpty) throw StateError('Could not prepare the camera stream.');
+      _signaling?.send({'type': 'offer', 'viewer_id': viewerId, 'sdp': sdp});
+    } catch (error) {
+      final peer = _viewerPeers.remove(viewerId);
+      if (peer != null) await _disposePeer(peer);
+      if (mounted) setState(() => _error = 'Could not connect a viewer: $error');
+    }
+  }
+
+  Future<void> _disposePeer(RTCPeerConnection peer) async {
+    try { await peer.close(); } catch (_) {}
+    try { await peer.dispose(); } catch (_) {}
   }
 
   Future<void> _toggleMicrophone() async {
@@ -277,22 +272,19 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
   }
 
   Future<void> _cleanupPublisher({required bool endOnServer}) async {
-    final publishResource = _publishResourceUrl;
-    _publishResourceUrl = null;
+    await _signalingSubscription?.cancel();
+    _signalingSubscription = null;
+    final signaling = _signaling;
+    _signaling = null;
+    if (signaling != null) {
+      try { await signaling.close(); } catch (_) {}
+    }
     final stream = _cameraStream;
     _cameraStream = null;
-    final peer = _peer;
-    _peer = null;
+    final peers = _viewerPeers.values.toList(growable: false);
+    _viewerPeers.clear();
     final id = _liveStreamId;
     _liveStreamId = null;
-
-    if (publishResource != null) {
-      try {
-        await _http
-            .delete<void>(publishResource)
-            .timeout(const Duration(seconds: 4));
-      } catch (_) {}
-    }
 
     if (stream != null) {
       for (final track in stream.getTracks()) {
@@ -304,12 +296,7 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
     try {
       _cameraRenderer.srcObject = null;
     } catch (_) {}
-    if (peer != null) {
-      try {
-        await peer.close();
-        await peer.dispose();
-      } catch (_) {}
-    }
+    for (final peer in peers) { await _disposePeer(peer); }
 
     if (endOnServer && id != null) {
       try {
@@ -504,15 +491,13 @@ class LiveStreamViewerScreen extends StatefulWidget {
 
 class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
   final RTCVideoRenderer _viewerRenderer = RTCVideoRenderer();
-  final Dio _http = Dio(
-    BaseOptions(
-      connectTimeout: const Duration(seconds: 12),
-      receiveTimeout: const Duration(seconds: 18),
-    ),
-  );
   late final Future<void> _rendererInitialization;
   RTCPeerConnection? _peer;
-  String? _watchResourceUrl;
+  LiveSignalingClient? _signaling;
+  StreamSubscription<Map<String, dynamic>>? _signalingSubscription;
+  Completer<void>? _joinedCompleter;
+  final Completer<void> _connectedCompleter = Completer<void>();
+  List<Map<String, dynamic>> _iceServers = const [];
   String? _error;
   bool _loading = true;
 
@@ -527,98 +512,38 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
     try {
       await _rendererInitialization;
       if (!mounted) return;
-      final playbackUrl = widget.stream['playback_url'] as String?;
-      if (playbackUrl == null || !playbackUrl.startsWith('https://')) {
-        throw StateError('This live stream is unavailable.');
+      final signalingUrl = dotenv.env['LIVE_SIGNALING_URL']?.trim();
+      final accessToken = SupabaseAuth.supabase.auth.currentSession?.accessToken;
+      final streamId = widget.stream['id']?.toString();
+      if (signalingUrl == null || signalingUrl.isEmpty || accessToken == null || streamId == null || streamId.isEmpty) {
+        throw StateError('Live signaling is not configured.');
       }
-
-      final peer = await createPeerConnection({
-        'iceServers': [
-          {'urls': 'stun:stun.l.google.com:19302'},
-        ],
-      });
-      if (!mounted) {
-        await peer.close();
-        await peer.dispose();
-        return;
-      }
-      _peer = peer;
-      peer.onTrack = (event) {
-        if (event.streams.isNotEmpty) {
-          _viewerRenderer.srcObject = event.streams.first;
-        }
-      };
-      await peer.addTransceiver(
-        kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
-        init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
+      final joined = Completer<void>();
+      _joinedCompleter = joined;
+      _signaling = await LiveSignalingClient.connect(
+        serverUrl: signalingUrl,
+        accessToken: accessToken,
+        roomId: streamId,
+        role: 'viewer',
       );
-      await peer.addTransceiver(
-        kind: RTCRtpMediaType.RTCRtpMediaTypeAudio,
-        init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
+      _signalingSubscription = _signaling!.messages.listen(
+        _handleViewerSignal,
+        onError: (Object error) {
+          if (!joined.isCompleted) joined.completeError(error);
+          if (!_connectedCompleter.isCompleted) _connectedCompleter.completeError(error);
+        },
+        onDone: () {
+          if (!joined.isCompleted) joined.completeError(StateError('Signaling connection closed.'));
+          if (!_connectedCompleter.isCompleted) _connectedCompleter.completeError(StateError('The creator disconnected.'));
+          if (mounted) setState(() => _error = 'The live connection was lost.');
+        },
       );
-      final offer = await peer.createOffer();
-      final iceComplete = _waitForIceGathering(peer);
-      await peer.setLocalDescription(offer);
-      await iceComplete;
-      final localDescription = await peer.getLocalDescription();
-      final sdp = localDescription?.sdp;
-      if (sdp == null || sdp.isEmpty) {
-        throw StateError('Could not connect to this live stream.');
-      }
-
-      final response = await _http.post<String>(
-        playbackUrl,
-        data: sdp,
-        options: Options(
-          contentType: 'application/sdp',
-          responseType: ResponseType.plain,
-          headers: const {'Accept': 'application/sdp'},
-          validateStatus: (status) => status != null && status < 500,
-        ),
+      await joined.future.timeout(const Duration(seconds: 15));
+      _signaling!.send({'type': 'ready'});
+      await _connectedCompleter.future.timeout(
+        const Duration(seconds: 35),
+        onTimeout: () => throw StateError('Could not connect to this live stream. Try again.'),
       );
-      final answerSdp = response.data;
-      if ((response.statusCode ?? 500) >= 300 ||
-          answerSdp == null ||
-          answerSdp.isEmpty) {
-        throw StateError('This creator is no longer live.');
-      }
-      final resourceLocation = response.headers.value('location');
-      if (resourceLocation != null) {
-        _watchResourceUrl = Uri.parse(
-          playbackUrl,
-        ).resolve(resourceLocation).toString();
-      }
-      if (!mounted) {
-        await _cleanupViewer();
-        return;
-      }
-      await peer.setRemoteDescription(
-        RTCSessionDescription(answerSdp, 'answer'),
-      );
-      final connected = Completer<bool>();
-      peer.onConnectionState = (state) {
-        if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
-          if (!connected.isCompleted) connected.complete(true);
-        } else if (state ==
-            RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-          if (!connected.isCompleted) {
-            connected.complete(false);
-          } else if (mounted) {
-            setState(() => _error = 'The live connection was lost.');
-          }
-        }
-      };
-      if (peer.connectionState ==
-              RTCPeerConnectionState.RTCPeerConnectionStateConnected &&
-          !connected.isCompleted) {
-        connected.complete(true);
-      }
-      if (!await connected.future.timeout(
-        const Duration(seconds: 20),
-        onTimeout: () => false,
-      )) {
-        throw StateError('Could not connect to this live stream. Try again.');
-      }
       if (mounted) setState(() => _loading = false);
     } catch (error) {
       await _cleanupViewer();
@@ -630,21 +555,82 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
     }
   }
 
+  void _handleViewerSignal(Map<String, dynamic> message) {
+    switch (message['type']) {
+      case 'joined':
+        try {
+          _iceServers = _parseIceServers(message['ice_servers']);
+          final joined = _joinedCompleter;
+          if (joined != null && !joined.isCompleted) joined.complete();
+        } catch (error) {
+          final joined = _joinedCompleter;
+          if (joined != null && !joined.isCompleted) joined.completeError(error);
+        }
+        break;
+      case 'offer':
+        final sdp = message['sdp']?.toString();
+        if (sdp != null && sdp.isNotEmpty) unawaited(_answerHostOffer(sdp));
+        break;
+      case 'host_left':
+        if (!_connectedCompleter.isCompleted) _connectedCompleter.completeError(StateError('The creator disconnected.'));
+        if (mounted) setState(() => _error = 'The creator disconnected.');
+        break;
+      case 'error':
+        final error = StateError(message['error']?.toString() ?? 'Signaling failed.');
+        final joined = _joinedCompleter;
+        if (joined != null && !joined.isCompleted) joined.completeError(error);
+        if (!_connectedCompleter.isCompleted) _connectedCompleter.completeError(error);
+        break;
+    }
+  }
+
+  Future<void> _answerHostOffer(String sdp) async {
+    try {
+      final peer = await createPeerConnection({'iceServers': _iceServers});
+      _peer = peer;
+      peer.onTrack = (event) {
+        if (event.streams.isNotEmpty) _viewerRenderer.srcObject = event.streams.first;
+      };
+      peer.onConnectionState = (state) {
+        if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+          if (!_connectedCompleter.isCompleted) _connectedCompleter.complete();
+        } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
+          if (!_connectedCompleter.isCompleted) {
+            _connectedCompleter.completeError(StateError('Could not connect to this live stream.'));
+          } else if (mounted) setState(() => _error = 'The live connection was lost.');
+        }
+      };
+      await peer.addTransceiver(kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
+        init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly));
+      await peer.addTransceiver(kind: RTCRtpMediaType.RTCRtpMediaTypeAudio,
+        init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly));
+      await peer.setRemoteDescription(RTCSessionDescription(sdp, 'offer'));
+      final answer = await peer.createAnswer();
+      final iceComplete = _waitForIceGathering(peer);
+      await peer.setLocalDescription(answer);
+      await iceComplete;
+      final local = await peer.getLocalDescription();
+      final answerSdp = local?.sdp;
+      if (answerSdp == null || answerSdp.isEmpty) throw StateError('Could not prepare the live connection.');
+      _signaling?.send({'type': 'answer', 'sdp': answerSdp});
+    } catch (error) {
+      if (!_connectedCompleter.isCompleted) _connectedCompleter.completeError(error);
+    }
+  }
+
   Future<void> _cleanupViewer() async {
-    final watchResource = _watchResourceUrl;
-    _watchResourceUrl = null;
+    await _signalingSubscription?.cancel();
+    _signalingSubscription = null;
+    final signaling = _signaling;
+    _signaling = null;
+    if (signaling != null) {
+      try { await signaling.close(); } catch (_) {}
+    }
     final peer = _peer;
     _peer = null;
     try {
       _viewerRenderer.srcObject = null;
     } catch (_) {}
-    if (watchResource != null) {
-      try {
-        await _http
-            .delete<void>(watchResource)
-            .timeout(const Duration(seconds: 4));
-      } catch (_) {}
-    }
     if (peer != null) {
       try {
         await peer.close();

@@ -6,7 +6,6 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:get/get.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:vibely/screens/upload_form.dart';
 import 'package:vibely/services/device_video_picker.dart';
@@ -27,7 +26,6 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
   );
   static final _random = Random.secure();
   InAppWebViewController? _webViewController;
-  bool _needsBrowser = false;
   File? _blobFile;
   IOSink? _blobSink;
   int _blobBytes = 0;
@@ -58,6 +56,11 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
     }
     if (uri.scheme != 'https' || !mounted) return;
     final name = request.suggestedFilename ?? _nameFromUri(uri);
+    await _downloadFlowUrl(uri, name);
+  }
+
+  Future<void> _downloadFlowUrl(Uri uri, String name) async {
+    if (!mounted || _importingVideo) return;
     setState(() => _importingVideo = true);
     try {
       final cookies = await CookieManager.instance().getCookies(
@@ -83,11 +86,48 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
     } catch (_) {
       if (mounted) {
         _showError(
-          'Could not download this Flow video. Try opening Flow in your browser.',
+          'Download failed. Use Flow’s More menu to download the video, then import it with the folder button.',
         );
       }
     } finally {
       if (mounted) setState(() => _importingVideo = false);
+    }
+  }
+
+  Future<void> _downloadCurrentFlowVideo() async {
+    final controller = _webViewController;
+    if (controller == null || _importingVideo) return;
+
+    try {
+      final source = await controller.evaluateJavascript(
+        source: 'window.linkupGetCurrentVideo?.() ?? null',
+      );
+      if (!mounted) return;
+      if (source is! String || source.isEmpty) {
+        _showError('Open the generated video preview, then tap this button.');
+        return;
+      }
+
+      final uri = Uri.tryParse(source);
+      if (uri == null) {
+        _showError('Could not read the current Flow video.');
+      } else if (uri.scheme == 'blob') {
+        const downloadName = 'Google Flow video.mp4';
+        await controller.evaluateJavascript(
+          source:
+              'window.linkupSaveFlowBlob?.(${jsonEncode(source)}, ${jsonEncode(downloadName)});',
+        );
+      } else if (uri.scheme == 'https') {
+        await _downloadFlowUrl(uri, _nameFromUri(uri));
+      } else {
+        _showError(
+          'Flow is using a protected preview. Use its More menu, choose Download, then import the saved video.',
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        _showError('Could not import the current Flow video.');
+      }
     }
   }
 
@@ -158,7 +198,7 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
       if (mounted) {
         setState(() => _importingVideo = false);
         _showError(
-          'Could not import this Flow video. Try downloading MP4 in your browser.',
+          'Could not import this Flow video. Use Flow’s More menu to download an MP4, then import it with the folder button.',
         );
       }
     }
@@ -209,15 +249,16 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
       value.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_');
 
   static const _flowDownloadScript = r'''(() => {
-    if (window !== window.top || (location.hostname !== 'flow.google.com' &&
-        !(location.hostname === 'labs.google' && location.pathname.includes('/flow')))) return;
+    if (window !== window.top) return;
+    const isFlowPage = location.hostname === 'flow.google.com' ||
+      (location.hostname === 'labs.google' && location.pathname.includes('/flow'));
     const bridgeKey = __LINKUP_BRIDGE_KEY__;
     const bridge = (payload) => window.flutter_inappwebview.callHandler('linkupFlowDownload', {
       ...payload, key: bridgeKey
     });
     let downloading = false;
     window.linkupSaveFlowBlob = async (url, name) => {
-      if (downloading || !url.startsWith('blob:' + location.origin + '/')) return;
+      if (!isFlowPage || downloading || !url.startsWith('blob:' + location.origin + '/')) return;
       downloading = true;
       try {
         const response = await fetch(url);
@@ -241,9 +282,36 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
         downloading = false;
       }
     };
+    window.linkupGetCurrentVideo = () => {
+      if (!isFlowPage) return null;
+      const videos = [...document.querySelectorAll('video')].filter(video => {
+        const rect = video.getBoundingClientRect();
+        const style = getComputedStyle(video);
+        return rect.width > 80 && rect.height > 80 && style.display !== 'none' &&
+          style.visibility !== 'hidden' && (video.currentSrc || video.src);
+      });
+      if (!videos.length) return null;
+      const playing = videos.find(video => !video.paused && !video.ended);
+      const selected = playing || videos.sort((a, b) => {
+        const aRect = a.getBoundingClientRect();
+        const bRect = b.getBoundingClientRect();
+        return (bRect.width * bRect.height) - (aRect.width * aRect.height);
+      })[0];
+      return selected.currentSrc || selected.src || null;
+    };
+    window.open = function (url, ...args) {
+      if (typeof url === 'string' && url.startsWith('blob:')) {
+        window.linkupSaveFlowBlob(url, 'Google Flow video.mp4');
+        return null;
+      }
+      if (typeof url === 'string' && url.length > 0) {
+        window.location.assign(new URL(url, location.href).href);
+      }
+      return null;
+    };
     const intercept = (anchor) => {
-      if (!anchor?.hasAttribute('download') || !anchor.href.startsWith('blob:')) return false;
-      window.linkupSaveFlowBlob(anchor.href, anchor.download);
+      if (!isFlowPage || !anchor?.href?.startsWith('blob:')) return false;
+      window.linkupSaveFlowBlob(anchor.href, anchor.download || 'Google Flow video.mp4');
       return true;
     };
     const click = HTMLAnchorElement.prototype.click;
@@ -251,18 +319,15 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
       if (!intercept(this)) click.call(this);
     };
     document.addEventListener('click', (event) => {
-      if (intercept(event.target instanceof Element ? event.target.closest('a') : null)) {
+      const anchor = event.target instanceof Element ? event.target.closest('a') : null;
+      if (intercept(anchor)) {
         event.preventDefault();
+      } else if (anchor?.target === '_blank' && anchor.href) {
+        event.preventDefault();
+        window.location.assign(anchor.href);
       }
     }, true);
   })();''';
-
-  Future<void> _openBrowser() async {
-    if (!await launchUrl(_flowUri, mode: LaunchMode.externalApplication) &&
-        mounted) {
-      _showError('Could not open Google Flow in your browser.');
-    }
-  }
 
   void _showError(String message) {
     Get.snackbar(
@@ -284,9 +349,9 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
         title: const Text('Google Flow'),
         actions: [
           IconButton(
-            tooltip: 'Open in browser to sign in or download',
-            onPressed: _openBrowser,
-            icon: const Icon(Icons.open_in_browser),
+            tooltip: 'Use the current Flow video',
+            onPressed: _importingVideo ? null : _downloadCurrentFlowVideo,
+            icon: const Icon(Icons.download_for_offline_outlined),
           ),
           IconButton(
             tooltip: 'Import a downloaded video',
@@ -304,6 +369,8 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
               domStorageEnabled: true,
               thirdPartyCookiesEnabled: true,
               useOnDownloadStart: true,
+              useShouldOverrideUrlLoading: true,
+              supportMultipleWindows: false,
             ),
             initialUserScripts: UnmodifiableListView([
               UserScript(
@@ -322,41 +389,20 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
                 callback: _handleBlobDownload,
               );
             },
-            onLoadStart: (_, url) {
-              final needsBrowser = url?.host == 'accounts.google.com';
-              if (needsBrowser != _needsBrowser && mounted) {
-                setState(() => _needsBrowser = needsBrowser);
-              }
-            },
             onDownloadStartRequest: (controller, request) =>
                 _handleDownloadStart(request),
+            shouldOverrideUrlLoading: (controller, action) async {
+              final scheme = action.request.url?.scheme;
+              if (scheme == null ||
+                  scheme == 'http' ||
+                  scheme == 'https' ||
+                  scheme == 'blob' ||
+                  scheme == 'about') {
+                return NavigationActionPolicy.ALLOW;
+              }
+              return NavigationActionPolicy.CANCEL;
+            },
           ),
-          if (_needsBrowser && !_importingVideo)
-            Positioned.fill(
-              child: ColoredBox(
-                color: const Color(0xFF081226),
-                child: Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Text(
-                          'Open Flow in your browser to sign in. After downloading an MP4, share it to LinkUp or import it here.',
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 16),
-                        FilledButton.icon(
-                          onPressed: _openBrowser,
-                          icon: const Icon(Icons.open_in_browser),
-                          label: const Text('Open Flow in browser'),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
           if (_importingVideo)
             Positioned.fill(
               child: ColoredBox(

@@ -6,12 +6,12 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:simple_circular_progress_bar/simple_circular_progress_bar.dart';
-import 'package:vibely/models/audius_track.dart';
+import 'package:vibely/models/jamendo_track.dart';
 import 'package:vibely/controller/upload_controller.dart';
-import 'package:vibely/services/audius_music_service.dart';
+import 'package:vibely/services/jamendo_music_service.dart';
 import 'package:vibely/services/video_audio_editor.dart';
 import 'package:vibely/screens/video_editor_screen.dart';
-import 'package:vibely/widgets/audius_track_picker_sheet.dart';
+import 'package:vibely/widgets/jamendo_track_picker_sheet.dart';
 import 'package:video_player/video_player.dart';
 
 class UploadForm extends StatefulWidget {
@@ -37,7 +37,7 @@ class _UploadFormState extends State<UploadForm> {
   bool isVideoInitialized = false;
   bool isMuted = false;
   bool _isPreparingVideo = false;
-  AudiusTrack? _selectedTrack;
+  JamendoTrack? _selectedTrack;
   File? _customAudioFile;
   late File _activeVideoFile;
   final List<String> _editorMusicCredits = [];
@@ -47,7 +47,7 @@ class _UploadFormState extends State<UploadForm> {
       TextEditingController();
   final TextEditingController descriptionTextEditingControler =
       TextEditingController();
-  final AudiusMusicService _audiusMusicService = AudiusMusicService();
+  final JamendoMusicService _jamendoMusicService = JamendoMusicService();
   final VideoAudioEditor _videoAudioEditor = VideoAudioEditor();
 
   final UploadController uploadController = Get.put(UploadController());
@@ -199,9 +199,20 @@ class _UploadFormState extends State<UploadForm> {
       if (selectedTrack != null || customAudio != null) {
         setState(() => _isPreparingVideo = true);
         if (selectedTrack != null) {
-          downloadedTrack = await _audiusMusicService.downloadTrack(
-            selectedTrack,
-          );
+          try {
+            downloadedTrack = await _jamendoMusicService.downloadTrack(
+              selectedTrack,
+            );
+          } on JamendoDownloadException catch (error) {
+            if (mounted) {
+              Get.snackbar(
+                'Could not add music',
+                error.message,
+                snackPosition: SnackPosition.BOTTOM,
+              );
+            }
+            return;
+          }
         }
         editedVideo = await _videoAudioEditor.addAudioTrack(
           videoFile: _activeVideoFile,
@@ -210,7 +221,7 @@ class _UploadFormState extends State<UploadForm> {
         if (selectedTrack != null) {
           finalDescription +=
               '\n\nMusic: ${selectedTrack.title} by ${selectedTrack.artist} '
-              '(Audius, ${selectedTrack.license}) — ${selectedTrack.attributionUrl}';
+              '(Jamendo, ${selectedTrack.license}) — ${selectedTrack.attributionUrl}';
         }
       }
 
@@ -240,14 +251,14 @@ class _UploadFormState extends State<UploadForm> {
   }
 
   Future<void> _chooseMusic() async {
-    final track = await showModalBottomSheet<AudiusTrack>(
+    final track = await showModalBottomSheet<JamendoTrack>(
       context: context,
       isScrollControlled: true,
       backgroundColor: const Color(0xFF101B33),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (_) => const AudiusTrackPickerSheet(),
+      builder: (_) => const JamendoTrackPickerSheet(),
     );
     if (track != null && mounted) {
       final oldAudio = _customAudioFile;
@@ -681,7 +692,7 @@ class _UploadFormState extends State<UploadForm> {
                     : Icons.swap_horiz_rounded,
               ),
               label: Text(
-                selectedTrack == null ? 'Choose Audius track' : 'Change track',
+                selectedTrack == null ? 'Choose Jamendo track' : 'Change track',
               ),
             ),
           ),
@@ -697,7 +708,7 @@ class _UploadFormState extends State<UploadForm> {
             ),
           ),
           Text(
-            'Only reuse-licensed tracks are available; artist credit is added to your post.',
+            'Artist credit is added to your post when you choose a Jamendo track.',
             style: GoogleFonts.poppins(
               color: const Color(0xFFBAC7DF),
               fontSize: 10,
@@ -736,6 +747,7 @@ class _UploadFormState extends State<UploadForm> {
                   ),
                   const SizedBox(height: 26),
                   Obx(() {
+                    final progress = uploadController.uploadProgress.value;
                     if (_isPreparingVideo) {
                       return Text(
                         "Adding sound to video...",
@@ -746,7 +758,7 @@ class _UploadFormState extends State<UploadForm> {
                         ),
                       );
                     }
-                    if (uploadController.uploadProgress.value == 0) {
+                    if (progress == 0) {
                       return Text(
                         "Compressing video...",
                         style: GoogleFonts.poppins(
@@ -757,7 +769,7 @@ class _UploadFormState extends State<UploadForm> {
                       );
                     }
                     return Text(
-                      "Uploading ${(uploadController.uploadProgress.value * 100).toStringAsFixed(0)}%",
+                      "Uploading ${(progress * 100).toStringAsFixed(0)}%",
                       style: GoogleFonts.poppins(
                         color: Colors.white,
                         fontSize: 16,

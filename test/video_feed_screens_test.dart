@@ -56,6 +56,35 @@ void main() {
     Get.reset();
   });
 
+  test(
+    'new video inserts appear first in the For You feed without duplicates',
+    () {
+      final newVideo = {
+        'id': 'v-new',
+        'user_id': 'u2',
+        'artist_song_name': 'Fresh upload',
+        'description_tags': '#new',
+        'video_url': 'https://example.test/video.mp4',
+        'thumbnail_url': 'https://example.test/thumbnail.jpg',
+        'likes_count': 0,
+        'comments_count': 0,
+        'views_count': 0,
+        'created_at': '2026-12-04T00:00:00.000Z',
+      };
+
+      feedController.handleVideoInsert(newVideo);
+      feedController.handleVideoInsert(newVideo);
+
+      expect(feedController.forYouVideos.first.id, 'v-new');
+      expect(
+        feedController.forYouVideos
+            .where((video) => video.id == 'v-new')
+            .length,
+        1,
+      );
+    },
+  );
+
   Widget wrapWithSize(Widget child, Size size) {
     return GetMaterialApp(
       home: MediaQuery(

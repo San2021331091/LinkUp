@@ -4,6 +4,7 @@ import 'package:get/get.dart';
 import 'package:uuid/uuid.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show FunctionException;
 import 'package:vibely/authentication/supabase_auth.dart';
+import 'package:vibely/controller/video_feed_controller.dart';
 import 'package:vibely/screens/home_screen.dart';
 import 'package:vibely/services/account_moderation_service.dart';
 import 'package:video_compress/video_compress.dart';
@@ -162,6 +163,10 @@ class UploadController extends GetxController {
       );
       if (publishResult.status < 200 || publishResult.status >= 300) {
         throw Exception('The video could not be published.');
+      }
+
+      if (Get.isRegistered<VideoFeedController>()) {
+        await Get.find<VideoFeedController>().fetchVideos(forceRefresh: true);
       }
 
       // The Edge Function verifies the signed-in uploader and fans out the

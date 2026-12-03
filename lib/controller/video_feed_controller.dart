@@ -1,9 +1,15 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' show SupabaseClient;
+import 'package:supabase_flutter/supabase_flutter.dart'
+    show
+        PostgresChangeEvent,
+        RealtimeChannel,
+        RealtimeSubscribeStatus,
+        SupabaseClient;
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/models/members_earning.dart';
 import 'package:vibely/models/user.dart';
@@ -22,6 +28,21 @@ class VideoFeedController extends GetxController {
   RxList<Video> get videos => forYouVideos;
 
   final RxList<Video> followingVideos = <Video>[].obs;
+  final _deletedVideoIds = <String>{};
+
+  void removeDeletedVideo(String id) {
+    _deletedVideoIds.add(id);
+    forYouVideos.removeWhere((video) => video.id == id);
+    followingVideos.removeWhere((video) => video.id == id);
+    forYouPageIndex.value = min(
+      forYouPageIndex.value,
+      max(0, forYouVideos.length - 1),
+    );
+    followingPageIndex.value = min(
+      followingPageIndex.value,
+      max(0, followingVideos.length - 1),
+    );
+  }
 
   final RxBool isLoadingForYou = false.obs;
   RxBool get isLoading => isLoadingForYou;
@@ -47,6 +68,7 @@ class VideoFeedController extends GetxController {
   final RxMap<String, User> usersCache = <String, User>{}.obs;
 
   final Map<String, Future<User?>> _pendingUserFetches = {};
+  RealtimeChannel? _videoInsertChannel;
   bool _hasLoadedForYou = false;
   bool _hasLoadedFollowing = false;
   bool _followingDirty = false;
@@ -56,8 +78,77 @@ class VideoFeedController extends GetxController {
     super.onInit();
     _restoreLikedVideos();
     if (autoFetch) {
+      _subscribeToVideoInserts();
       fetchFollowingIds();
       fetchVideos();
+    }
+  }
+
+  @override
+  void onClose() {
+    final client = _client;
+    final channel = _videoInsertChannel;
+    _videoInsertChannel = null;
+    if (client != null && channel != null) {
+      unawaited(client.removeChannel(channel));
+    }
+    super.onClose();
+  }
+
+  void _subscribeToVideoInserts() {
+    final client = _client;
+    final userId = _currentUserId;
+    if (client == null || userId.isEmpty || _videoInsertChannel != null) {
+      return;
+    }
+
+    _videoInsertChannel = client
+        .channel('video-feed-$userId')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'videos',
+          callback: (payload) => handleVideoInsert(payload.newRecord),
+        )
+        .subscribe((status, error) {
+          if (status == RealtimeSubscribeStatus.channelError ||
+              status == RealtimeSubscribeStatus.timedOut) {
+            debugPrint(
+              'Video feed realtime subscription failed: $status $error',
+            );
+          }
+        });
+  }
+
+  void handleVideoInsert(Map<String, dynamic> record) {
+    if (record.isEmpty) return;
+
+    final video = Video.fromJson(record);
+    final id = video.id;
+    if (id == null || id.isEmpty || _deletedVideoIds.contains(id)) return;
+
+    _insertNewestFirst(forYouVideos, video);
+    final userId = video.userId;
+    if (userId != null && followingUserIds.contains(userId)) {
+      _insertNewestFirst(followingVideos, video);
+    }
+    unawaited(_prefetchUsersForVideos([video]));
+  }
+
+  void _insertNewestFirst(RxList<Video> list, Video video) {
+    if (list.any((current) => current.id == video.id)) return;
+
+    final videoCreatedAt =
+        video.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+    final index = list.indexWhere((current) {
+      final currentCreatedAt =
+          current.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+      return currentCreatedAt.isBefore(videoCreatedAt);
+    });
+    if (index == -1) {
+      list.add(video);
+    } else {
+      list.insert(index, video);
     }
   }
 
@@ -102,10 +193,7 @@ class VideoFeedController extends GetxController {
   // FETCH ALL VIDEOS (FOR YOU)
   // ============================================================
 
-  /// Fetch all videos and randomly shuffle the entire feed.
-  ///
-  /// Every refresh creates a new random order.
-  /// There is NO newest-video priority.
+  /// Fetch all videos in newest-first order.
   Future<void> fetchVideos({bool forceRefresh = false}) async {
     if (!forceRefresh && _hasLoadedForYou && forYouVideos.isNotEmpty) {
       return;
@@ -125,16 +213,8 @@ class VideoFeedController extends GetxController {
 
       final videoList = (response as List)
           .map((e) => Video.fromJson(e))
+          .where((video) => !_deletedVideoIds.contains(video.id))
           .toList();
-
-      // ----------------------------------------------------------
-      // SHUFFLE ALL VIDEOS
-      // ----------------------------------------------------------
-      //
-      // The newest video is NOT kept at the top.
-      // Every video has the same chance of appearing anywhere.
-      //
-      videoList.shuffle(Random());
 
       forYouVideos.assignAll(videoList);
       forYouPageIndex.value = 0;
@@ -498,7 +578,6 @@ class VideoFeedController extends GetxController {
   /// Fetch videos from users the current user follows.
   ///
   /// This feed remains in newest-first order.
-  /// Only the main video feed is randomized.
   Future<void> fetchFollowingVideos({bool forceRefresh = false}) async {
     if (!forceRefresh && _hasLoadedFollowing && !_followingDirty) {
       return;
@@ -538,6 +617,7 @@ class VideoFeedController extends GetxController {
 
       final videoList = (response as List)
           .map((e) => Video.fromJson(e))
+          .where((video) => !_deletedVideoIds.contains(video.id))
           .toList();
 
       followingVideos.assignAll(videoList);

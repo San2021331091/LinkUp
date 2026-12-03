@@ -118,15 +118,17 @@ dart tool/prepare_client_config.dart
   Register the Supabase callback shown in each provider configuration as the
   redirect URI in its Google or Meta developer dashboard. That provider
   callback is different from `linkup://auth-callback/`.
-- Apply the checked-in migration to the LinkUp database after the existing
-  application schema. It creates the live catalog and support inbox policies.
+- Apply all checked-in migrations with `supabase db push` after the existing
+  application schema. They create the live catalog and support inbox policies,
+  and add `public.videos` to Supabase Realtime so connected For You feeds
+  receive new uploads. The For You feed displays newest videos first.
   In Supabase Auth, grant support agents the `admin` role through
   `app_metadata.role`. Agents with an existing session should sign in again
   after their role changes.
-- Set `CLOUDINARY_URL`, `CLOUDFLARE_ACCOUNT_ID`, and
-  `CLOUDFLARE_API_TOKEN` as Supabase Edge Function secrets. The Cloudflare
-  token used for live video needs Stream write access. LinkUp image generation
-  also needs Workers AI access and accepts a separate
+- Set `CLOUDINARY_URL` as a Supabase Edge Function secret for signed video
+  uploads. Live streams use Go Fiber for WebRTC signaling, not Cloudflare
+  Stream. Set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` for LinkUp
+  image generation, which needs Workers AI access and accepts a separate
   `CLOUDFLARE_AI_API_TOKEN` secret.
 - Deploy `sign-cloudinary-upload`, `publish-video`, `create-live-stream`,
   `activate-live-stream`, `end-live-stream`, and `generate-linkup-image`

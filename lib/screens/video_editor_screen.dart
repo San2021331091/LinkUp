@@ -7,12 +7,12 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
-import 'package:vibely/models/audius_track.dart';
-import 'package:vibely/services/audius_music_service.dart';
+import 'package:vibely/models/jamendo_track.dart';
+import 'package:vibely/services/jamendo_music_service.dart';
 import 'package:vibely/services/video_audio_editor.dart';
 import 'package:vibely/services/video_edit_service.dart';
 import 'package:vibely/services/video_editor_draft.dart';
-import 'package:vibely/widgets/audius_track_picker_sheet.dart';
+import 'package:vibely/widgets/jamendo_track_picker_sheet.dart';
 
 class VideoEditorResult {
   const VideoEditorResult(
@@ -414,23 +414,23 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     }
   }
 
-  Future<void> _pickMusic({required bool audius}) async {
+  Future<void> _pickMusic({required bool jamendo}) async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      if (audius) {
-        final track = await showModalBottomSheet<AudiusTrack>(
+      if (jamendo) {
+        final track = await showModalBottomSheet<JamendoTrack>(
           context: context,
           isScrollControlled: true,
-          builder: (_) => const AudiusTrackPickerSheet(),
+          builder: (_) => const JamendoTrackPickerSheet(),
         );
         if (track == null || !mounted) return;
-        final file = await AudiusMusicService().downloadTrack(track);
+        final file = await JamendoMusicService().downloadTrack(track);
         await _setMusic(
           file,
           track.title,
           credit:
-              '${track.title} by ${track.artist} (Audius, ${track.license}) • ${track.attributionUrl}',
+              '${track.title} by ${track.artist} (Jamendo, ${track.license}) • ${track.attributionUrl}',
           owned: true,
         );
       } else {
@@ -917,13 +917,13 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                 runSpacing: 8,
                 children: [
                   OutlinedButton.icon(
-                    onPressed: editable ? () => _pickMusic(audius: true) : null,
+                    onPressed: editable ? () => _pickMusic(jamendo: true) : null,
                     icon: const Icon(Icons.library_music_outlined),
-                    label: const Text('Audius'),
+                    label: const Text('Jamendo'),
                   ),
                   OutlinedButton.icon(
                     onPressed: editable
-                        ? () => _pickMusic(audius: false)
+                        ? () => _pickMusic(jamendo: false)
                         : null,
                     icon: const Icon(Icons.folder_open),
                     label: const Text('From device'),

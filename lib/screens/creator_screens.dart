@@ -44,21 +44,40 @@ class _CreatorDashboardScreenState extends State<CreatorDashboardScreen> {
       final client = SupabaseAuth.supabase;
       final userId = client.auth.currentUser!.id;
       final results = await Future.wait<dynamic>(<Future<dynamic>>[
-        client
-            .from('videos')
-            .select(
-              'id, artist_song_name, thumbnail_url, views_count, likes_count, comments_count',
-            )
-            .eq('user_id', userId),
+        _fetchAllCreatorVideos(userId),
+        _fetchAllCreatorVideoEarnings(userId),
         client.rpc('get_my_wallet'),
       ]);
       final videos = (results[0] as List)
           .map((row) => Map<String, dynamic>.from(row as Map))
           .toList();
+      final earnings = (results[1] as List)
+          .map((row) => Map<String, dynamic>.from(row as Map))
+          .toList();
+      final earningsByVideoId = <String, Map<String, dynamic>>{
+        for (final earning in earnings)
+          if (earning['video_id'] != null)
+            earning['video_id'].toString(): earning,
+      };
+      for (final video in videos) {
+        final videoId = video['id']?.toString() ?? '';
+        final earning = earningsByVideoId[videoId];
+        final likesEarning = earning == null
+            ? _asInt(video['likes_count']) * 0.05
+            : _asDouble(earning['likes_earning']);
+        final commentsEarning = earning == null
+            ? _asInt(video['comments_count']) * 0.10
+            : _asDouble(earning['comments_earning']);
+        video['likes_earning'] = likesEarning;
+        video['comments_earning'] = commentsEarning;
+        video['total_earning'] = earning == null
+            ? likesEarning + commentsEarning
+            : _asDouble(earning['total_earning']);
+      }
       videos.sort(
         (a, b) => _asInt(b['views_count']).compareTo(_asInt(a['views_count'])),
       );
-      final walletRows = results[1] as List;
+      final walletRows = results[2] as List;
       final wallet = walletRows.isEmpty
           ? <String, dynamic>{}
           : Map<String, dynamic>.from(walletRows.first as Map);
@@ -86,6 +105,62 @@ class _CreatorDashboardScreenState extends State<CreatorDashboardScreen> {
     }
   }
 
+  Future<List<Map<String, dynamic>>> _fetchAllCreatorVideos(
+    String userId,
+  ) async {
+    final client = SupabaseAuth.supabase;
+    const pageSize = 500;
+    final rows = <Map<String, dynamic>>[];
+    var offset = 0;
+    while (true) {
+      final page = await client
+          .from('videos')
+          .select(
+            'id, artist_song_name, thumbnail_url, views_count, likes_count, comments_count, created_at',
+          )
+          .eq('user_id', userId)
+          .order('created_at', ascending: false)
+          .order('id', ascending: true)
+          .range(offset, offset + pageSize - 1);
+      final pageRows = (page as List)
+          .map((row) => Map<String, dynamic>.from(row as Map))
+          .toList();
+      rows.addAll(pageRows);
+      if (pageRows.length < pageSize) return rows;
+      offset += pageSize;
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> _fetchAllCreatorVideoEarnings(
+    String userId,
+  ) async {
+    final client = SupabaseAuth.supabase;
+    const pageSize = 500;
+    final rows = <Map<String, dynamic>>[];
+    var offset = 0;
+    try {
+      while (true) {
+        final page = await client
+            .from('member_earnings')
+            .select(
+              'video_id, likes_earning, comments_earning, total_earning',
+            )
+            .eq('user_id', userId)
+            .order('video_id', ascending: true)
+            .range(offset, offset + pageSize - 1);
+        final pageRows = (page as List)
+            .map((row) => Map<String, dynamic>.from(row as Map))
+            .toList();
+        rows.addAll(pageRows);
+        if (pageRows.length < pageSize) return rows;
+        offset += pageSize;
+      }
+    } catch (error) {
+      debugPrint('Creator per-video earnings unavailable: $error');
+      return rows;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return _CreatorPage(
@@ -95,99 +170,116 @@ class _CreatorDashboardScreenState extends State<CreatorDashboardScreen> {
           ? const Center(child: CircularProgressIndicator(color: Colors.white))
           : _error != null
           ? _LoadError(message: _error!, onRetry: _load)
-          : ListView(
+          : CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(16, 18, 16, 28),
-              children: [
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final columns = constraints.maxWidth < 390 ? 1 : 3;
-                    final width =
-                        (constraints.maxWidth - (columns - 1) * 10) / columns;
-                    return Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      children: [
-                        _MetricTile(
-                          width: width,
-                          icon: Icons.visibility_rounded,
-                          color: const Color(0xFF7A4DFA),
-                          value: _formatCount(_views),
-                          label: 'Total views',
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
+                  sliver: SliverList(
+                    delegate: SliverChildListDelegate([
+                      LayoutBuilder(
+                        builder: (context, constraints) {
+                          final columns = constraints.maxWidth < 390 ? 1 : 3;
+                          final width =
+                              (constraints.maxWidth - (columns - 1) * 10) /
+                              columns;
+                          return Wrap(
+                            spacing: 10,
+                            runSpacing: 10,
+                            children: [
+                              _MetricTile(
+                                width: width,
+                                icon: Icons.visibility_rounded,
+                                color: const Color(0xFF7A4DFA),
+                                value: _formatCount(_views),
+                                label: 'Total views',
+                              ),
+                              _MetricTile(
+                                width: width,
+                                icon: Icons.favorite_rounded,
+                                color: const Color(0xFFF0447B),
+                                value: _formatCount(_likes),
+                                label: 'Total likes',
+                              ),
+                              _MetricTile(
+                                width: width,
+                                icon: Icons.monetization_on_rounded,
+                                color: const Color(0xFF18B887),
+                                value: _money(_earnings),
+                                label: 'Total earnings',
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 16),
+                      _Panel(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Your performance', style: _sectionStyle),
+                            const SizedBox(height: 8),
+                            _DataRow(
+                              icon: Icons.video_library_outlined,
+                              label: 'Videos posted',
+                              value: '${_videos.length}',
+                            ),
+                            _DataRow(
+                              icon: Icons.visibility_outlined,
+                              label: 'Total views',
+                              value: _formatCount(_views),
+                            ),
+                            _DataRow(
+                              icon: Icons.favorite_border_rounded,
+                              label: 'Total likes',
+                              value: _formatCount(_likes),
+                            ),
+                            _DataRow(
+                              icon: Icons.chat_bubble_outline_rounded,
+                              label: 'Total comments',
+                              value: _formatCount(_comments),
+                            ),
+                            _DataRow(
+                              icon: Icons.account_balance_wallet_outlined,
+                              label: 'Total earnings',
+                              value: _money(_earnings),
+                              last: true,
+                            ),
+                          ],
                         ),
-                        _MetricTile(
-                          width: width,
-                          icon: Icons.favorite_rounded,
-                          color: const Color(0xFFF0447B),
-                          value: _formatCount(_likes),
-                          label: 'Total likes',
+                      ),
+                      const SizedBox(height: 20),
+                      Row(
+                        children: [
+                          Text('All videos', style: _sectionStyle),
+                          const Spacer(),
+                          Text('${_videos.length} total', style: _linkStyle),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      if (_videos.isEmpty)
+                        const _EmptyState(
+                          icon: Icons.movie_outlined,
+                          title: 'No videos yet',
+                          message: 'Your video performance will show up here.',
                         ),
-                        _MetricTile(
-                          width: width,
-                          icon: Icons.monetization_on_rounded,
-                          color: const Color(0xFF18B887),
-                          value: _money(_earnings),
-                          label: 'Total earnings',
-                        ),
-                      ],
-                    );
-                  },
-                ),
-                const SizedBox(height: 16),
-                _Panel(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Your performance', style: _sectionStyle),
-                      const SizedBox(height: 8),
-                      _DataRow(
-                        icon: Icons.video_library_outlined,
-                        label: 'Videos posted',
-                        value: '${_videos.length}',
-                      ),
-                      _DataRow(
-                        icon: Icons.visibility_outlined,
-                        label: 'Total views',
-                        value: _formatCount(_views),
-                      ),
-                      _DataRow(
-                        icon: Icons.favorite_border_rounded,
-                        label: 'Total likes',
-                        value: _formatCount(_likes),
-                      ),
-                      _DataRow(
-                        icon: Icons.chat_bubble_outline_rounded,
-                        label: 'Total comments',
-                        value: _formatCount(_comments),
-                      ),
-                      _DataRow(
-                        icon: Icons.account_balance_wallet_outlined,
-                        label: 'Total earnings',
-                        value: _money(_earnings),
-                        last: true,
-                      ),
-                    ],
+                    ]),
                   ),
                 ),
-                const SizedBox(height: 20),
-                Row(
-                  children: [
-                    Text('Top videos', style: _sectionStyle),
-                    const Spacer(),
-                    Text('${_videos.length} total', style: _linkStyle),
-                  ],
-                ),
-                const SizedBox(height: 10),
+                if (_videos.isNotEmpty)
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+                    sliver: SliverList(
+                      delegate: SliverChildBuilderDelegate(
+                        (context, index) => _VideoPerformanceCard(
+                          video: _videos[index],
+                        ),
+                        childCount: _videos.length,
+                      ),
+                    ),
+                  ),
                 if (_videos.isEmpty)
-                  const _EmptyState(
-                    icon: Icons.movie_outlined,
-                    title: 'No videos yet',
-                    message: 'Your video performance will show up here.',
-                  )
-                else
-                  ..._videos
-                      .take(8)
-                      .map((video) => _TopVideoCard(video: video)),
+                  const SliverToBoxAdapter(child: SizedBox(height: 28)),
               ],
             ),
     );
@@ -1149,7 +1241,7 @@ class _RewardedAdCoinsCard extends StatelessWidget {
               const Icon(Icons.monetization_on_rounded, color: Colors.amber),
               const SizedBox(width: 9),
               Expanded(child: Text('Lifetime ad coins', style: _sectionStyle)),
-              Text('$_earnedCoins coins', style: _valueStyle),
+              Text('$earnedCoins coins', style: _valueStyle),
             ],
           ),
           const SizedBox(height: 8),
@@ -1353,59 +1445,146 @@ class _DataRow extends StatelessWidget {
   }
 }
 
-class _TopVideoCard extends StatelessWidget {
-  const _TopVideoCard({required this.video});
+class _VideoPerformanceCard extends StatelessWidget {
+  const _VideoPerformanceCard({required this.video});
   final Map<String, dynamic> video;
 
   @override
   Widget build(BuildContext context) {
     final thumbnail = video['thumbnail_url']?.toString() ?? '';
     return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(8),
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: _cardColor.withValues(alpha: 0.75),
         borderRadius: BorderRadius.circular(16),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: SizedBox(
-              height: 54,
-              width: 54,
-              child: thumbnail.isEmpty
-                  ? const ColoredBox(color: _accentColor)
-                  : Image.network(
-                      thumbnail,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) =>
-                          const ColoredBox(color: _accentColor),
+          Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: SizedBox(
+                  height: 58,
+                  width: 58,
+                  child: thumbnail.isEmpty
+                      ? const ColoredBox(color: _accentColor)
+                      : Image.network(
+                          thumbnail,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) =>
+                              const ColoredBox(color: _accentColor),
+                        ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      video['artist_song_name']?.toString() ?? 'Untitled video',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: _bodyStyle.copyWith(fontWeight: FontWeight.w600),
                     ),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  video['artist_song_name']?.toString() ?? 'Untitled video',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: _bodyStyle.copyWith(fontWeight: FontWeight.w600),
+                    const SizedBox(height: 3),
+                    Text(
+                      _formatDate(video['created_at']),
+                      style: GoogleFonts.poppins(
+                        color: _mutedText,
+                        fontSize: 10,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 3),
-                Text(
-                  '${_formatCount(_asInt(video['views_count']))} views  ·  ${_formatCount(_asInt(video['likes_count']))} likes',
-                  style: GoogleFonts.poppins(color: _mutedText, fontSize: 11),
-                ),
-              ],
-            ),
+              ),
+              const SizedBox(width: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    'Earnings',
+                    style: GoogleFonts.poppins(color: _mutedText, fontSize: 10),
+                  ),
+                  Text(
+                    _money(_asDouble(video['total_earning'])),
+                    style: _bodyStyle.copyWith(
+                      color: const Color(0xFF5CE0B5),
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
-          const Icon(Icons.chevron_right_rounded, color: Colors.white70),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _VideoStat(
+                  label: 'Views',
+                  value: _formatCount(_asInt(video['views_count'])),
+                  icon: Icons.visibility_outlined,
+                ),
+              ),
+              Expanded(
+                child: _VideoStat(
+                  label: 'Likes',
+                  value: _formatCount(_asInt(video['likes_count'])),
+                  icon: Icons.favorite_border_rounded,
+                ),
+              ),
+              Expanded(
+                child: _VideoStat(
+                  label: 'Comments',
+                  value: _formatCount(_asInt(video['comments_count'])),
+                  icon: Icons.chat_bubble_outline_rounded,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Likes ${_money(_asDouble(video['likes_earning']))}  ·  Comments ${_money(_asDouble(video['comments_earning']))}',
+            style: GoogleFonts.poppins(color: _mutedText, fontSize: 11),
+          ),
         ],
       ),
+    );
+  }
+}
+
+class _VideoStat extends StatelessWidget {
+  const _VideoStat({
+    required this.label,
+    required this.value,
+    required this.icon,
+  });
+
+  final String label;
+  final String value;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Icon(icon, color: Colors.white70, size: 15),
+        const SizedBox(width: 5),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(value, style: _bodyStyle.copyWith(fontSize: 12)),
+            Text(
+              label,
+              style: GoogleFonts.poppins(color: _mutedText, fontSize: 9),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }
