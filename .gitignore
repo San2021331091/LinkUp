@@ -121,6 +121,7 @@ supabase/functions/
 _redirects
 workers/
 new-images/
+
 profile-redirect.html
 **.jar
 supabase/config.toml
@@ -142,5 +143,5 @@ supabase/functions/*
 !supabase/functions/activate-live-stream/index.ts
 !supabase/functions/end-live-stream/
 !supabase/functions/end-live-stream/index.ts
-
 supabase/migrations/*
+
