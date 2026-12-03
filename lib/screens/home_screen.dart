@@ -1,3 +1,5 @@
+import 'package:vibely/screens/upload_form.dart';
+import 'package:vibely/services/device_video_picker.dart';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
@@ -5,11 +7,11 @@ import 'package:vibely/screens/following_video_screen.dart';
 import 'package:vibely/screens/for_you_video_screen.dart';
 import 'package:vibely/screens/downloads_screen.dart';
 import 'package:vibely/screens/profile_screen.dart';
+import 'package:vibely/screens/about_screen.dart';
 import 'package:vibely/screens/search_screen.dart';
 import 'package:vibely/screens/status_screen.dart';
 import 'package:vibely/screens/upload_video_screen.dart';
 import 'package:vibely/services/linkup_deep_link_service.dart';
-import 'package:vibely/widgets/banner_widget.dart';
 import 'package:vibely/widgets/linkup_ai_widget.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -25,6 +27,8 @@ class _HomeScreenState extends State<HomeScreen>
   int screenIndex = 0;
   late final List<Widget> screenList;
   late AnimationController _fabAnim;
+  final _devicePicker = DeviceVideoPicker();
+  bool _openingSharedVideo = false;
 
   static const _navItems = [
     _NavItem(icon: Icons.home_rounded, label: "Home"),
@@ -34,13 +38,16 @@ class _HomeScreenState extends State<HomeScreen>
     _NavItem(icon: Icons.people_rounded, label: "Following"),
     _NavItem(icon: Icons.download_rounded, label: "Downloads"),
     _NavItem(icon: Icons.person_rounded, label: "Me"),
+    _NavItem(icon: Icons.info_outline_rounded, label: "About"),
   ];
 
   @override
   void initState() {
     super.initState();
     LinkUpDeepLinkService.markHomeReady();
+    _devicePicker.onSharedVideo(_openSharedVideo);
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _openSharedVideo();
       LinkUpDeepLinkService.openPendingProfile();
     });
     currentUserId = SupabaseAuth.currentUserId;
@@ -63,14 +70,47 @@ class _HomeScreenState extends State<HomeScreen>
       ),
       const DownloadsScreen(),
       ProfileScreen(userId: currentUserId),
+      const AboutScreen(),
     ];
   }
 
   @override
   void dispose() {
     LinkUpDeepLinkService.markHomeNotReady();
+    _devicePicker.onSharedVideo(null);
     _fabAnim.dispose();
     super.dispose();
+  }
+
+  Future<void> _openSharedVideo() async {
+    if (!mounted || _openingSharedVideo) return;
+    _openingSharedVideo = true;
+    var receivedFile = false;
+    try {
+      final file = await _devicePicker.takeSharedVideo();
+      if (file == null) return;
+      receivedFile = true;
+      try {
+        if (mounted) {
+          await Navigator.of(context).push<void>(
+            MaterialPageRoute(
+              builder: (_) => UploadForm(videoFile: file, videoPath: file.path),
+            ),
+          );
+        }
+      } finally {
+        if (await file.exists()) await file.delete();
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not open the shared video: $error')),
+        );
+      }
+    } finally {
+      _openingSharedVideo = false;
+      if (mounted && receivedFile) _openSharedVideo();
+    }
   }
 
   void _onNavTap(int index) {
@@ -88,12 +128,7 @@ class _HomeScreenState extends State<HomeScreen>
       floatingActionButton: isVideoFeedTab ? null : _buildFAB(),
       floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,
       bottomNavigationBar: _buildBottomNav(bottomPad),
-      body: Column(
-        children: [
-          Expanded(child: screenList[screenIndex]),
-          const BannerAdWidget(),
-        ],
-      ),
+      body: screenList[screenIndex],
     );
   }
 

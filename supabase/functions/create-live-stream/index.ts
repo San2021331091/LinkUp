@@ -100,13 +100,37 @@ Deno.serve(async (request) => {
     const publishUrl = input?.webRTC?.url;
     const playbackUrl = input?.webRTCPlayback?.url;
     const inputId = input?.uid;
+    const providerErrors: string[] = Array.isArray(cloudflareBody?.errors)
+      ? cloudflareBody.errors.map((entry: unknown) => {
+        if (entry === null || typeof entry !== 'object') return '';
+        const error = entry as Record<string, unknown>;
+        const code = typeof error.code === 'number' || typeof error.code === 'string'
+          ? String(error.code)
+          : '';
+        const message = typeof error.message === 'string'
+          ? error.message.trim().slice(0, 300)
+          : '';
+        return [code, message].filter(Boolean).join(': ');
+      }).filter((message: string) => message.length > 0)
+      : [];
     if (
       !cloudflareResponse.ok || !cloudflareBody?.success ||
       typeof inputId !== 'string' || typeof publishUrl !== 'string' ||
       typeof playbackUrl !== 'string'
     ) {
-      console.error('Cloudflare live input creation failed', cloudflareBody?.errors);
-      return jsonResponse({ error: 'Could not create a live stream' }, 502);
+      const details = providerErrors.length > 0
+        ? providerErrors
+        : [cloudflareResponse.ok && cloudflareBody?.success
+          ? 'Cloudflare did not return the required WebRTC publish and playback URLs.'
+          : `Cloudflare API returned HTTP ${cloudflareResponse.status} without error details.`];
+      console.error('Cloudflare live input creation failed', {
+        status: cloudflareResponse.status,
+        errors: details,
+      });
+      return jsonResponse({
+        error: 'Cloudflare could not create the live input',
+        details,
+      }, 502);
     }
 
     const { data: stream, error: insertError } = await admin

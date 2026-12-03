@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
@@ -11,7 +13,12 @@ class RewardedAdWidget {
 
   static void loadAd() {
     final userId = SupabaseAuth.currentUserId;
-    if (_isLoading || _rewardedAd != null || userId.isEmpty) return;
+    if (_isLoading ||
+        _rewardedAd != null ||
+        userId.isEmpty ||
+        AdMovEnv.rewardedId.isEmpty) {
+      return;
+    }
     _isLoading = true;
 
     RewardedAd.load(
@@ -52,15 +59,30 @@ class RewardedAdWidget {
       return;
     }
 
+    unawaited(
+      showAdAndWait(onReward).then((_) {
+        onClosed?.call();
+      }),
+    );
+  }
+
+  static Future<void> showAdAndWait(void Function() onReward) async {
+    final ad = _rewardedAd;
+    if (ad == null) {
+      loadAd();
+      return;
+    }
+
     _rewardedAd = null;
     isReady.value = false;
     var wasClosed = false;
+    final closed = Completer<void>();
     void closeAd() {
       if (wasClosed) return;
       wasClosed = true;
       ad.dispose();
-      onClosed?.call();
       loadAd();
+      if (!closed.isCompleted) closed.complete();
     }
 
     ad.fullScreenContentCallback = FullScreenContentCallback(
@@ -70,11 +92,18 @@ class RewardedAdWidget {
         closeAd();
       },
     );
-    ad.show(
-      onUserEarnedReward: (_, reward) {
-        debugPrint('AdMob reward callback: ${reward.amount} ${reward.type}');
-        onReward();
-      },
-    );
+
+    try {
+      await ad.show(
+        onUserEarnedReward: (_, reward) {
+          debugPrint('AdMob reward callback: ${reward.amount} ${reward.type}');
+          onReward();
+        },
+      );
+      await closed.future;
+    } catch (error) {
+      debugPrint('Rewarded ad show error: $error');
+      closeAd();
+    }
   }
 }

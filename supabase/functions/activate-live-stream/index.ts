@@ -71,7 +71,7 @@ Deno.serve(async (request) => {
       .update({ status: 'live' })
       .eq('id', id)
       .eq('creator_id', user.id)
-      .eq('status', 'starting')
+      .in('status', ['starting', 'live'])
       .select('id')
       .maybeSingle();
     if (error) throw error;

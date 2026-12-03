@@ -2,12 +2,11 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:uuid/uuid.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show FunctionException;
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/screens/home_screen.dart';
 import 'package:vibely/services/account_moderation_service.dart';
-import 'package:vibely/utils/img_upload.dart';
 import 'package:video_compress/video_compress.dart';
-import 'package:video_thumbnail/video_thumbnail.dart';
 import 'package:dio/dio.dart' as dio;
 
 class UploadController extends GetxController {
@@ -18,21 +17,8 @@ class UploadController extends GetxController {
 
   final dio.Dio _dio = dio.Dio();
 
-  /// PROGRESS SIMULATION
-  void simulateProgress() async {
-    while (isUploading.value && uploadProgress.value < 0.9) {
-      await Future.delayed(const Duration(milliseconds: 400));
-
-      uploadProgress.value += 0.03;
-
-      if (uploadProgress.value > 0.9) {
-        uploadProgress.value = 0.9;
-      }
-    }
-  }
-
   /// COMPRESS VIDEO
-  Future<File?> compressVideoFile(String videoFilePath) async {
+  Future<File> compressVideoFile(String videoFilePath) async {
     try {
       final compressedVideo = await VideoCompress.compressVideo(
         videoFilePath,
@@ -45,40 +31,14 @@ class UploadController extends GetxController {
       }
 
       final file = compressedVideo.file!;
-      final fileSizeMB = await file.length() ~/ (1024 * 1024);
-
-      if (fileSizeMB > maxVideoSizeMB) {
+      if (await file.length() > maxVideoSizeMB * 1024 * 1024) {
+        if (file.path != videoFilePath) await file.delete();
         throw Exception("Video too large (max $maxVideoSizeMB MB)");
       }
 
       return file;
     } catch (e) {
       throw Exception("Video compression error: $e");
-    }
-  }
-
-  /// GENERATE THUMBNAIL
-  Future<File?> getThumbNailImage(String videoFilePath) async {
-    try {
-      final thumbnailPath = await VideoThumbnail.thumbnailFile(
-        video: videoFilePath,
-        imageFormat: ImageFormat.JPEG,
-        quality: 75,
-      );
-
-      if (thumbnailPath == null) {
-        throw Exception("Thumbnail generation failed");
-      }
-
-      final file = File(thumbnailPath);
-
-      if (!await file.exists()) {
-        throw Exception("Thumbnail file not found");
-      }
-
-      return file;
-    } catch (e) {
-      throw Exception("Thumbnail error: $e");
     }
   }
 
@@ -116,6 +76,9 @@ class UploadController extends GetxController {
         "https://api.cloudinary.com/v1_1/$cloudName/video/upload",
         data: formData,
         options: dio.Options(contentType: "multipart/form-data"),
+        onSendProgress: (sent, total) {
+          if (total > 0) uploadProgress.value = 0.15 + 0.8 * sent / total;
+        },
       );
 
       final secureUrl = response.data["secure_url"];
@@ -125,6 +88,8 @@ class UploadController extends GetxController {
       }
 
       return secureUrl as String;
+    } on FunctionException catch (e) {
+      throw Exception("Could not prepare upload: ${e.details}");
     } on dio.DioException catch (e) {
       throw Exception(
         "Cloudinary upload error: ${e.response?.data ?? e.message}",
@@ -139,21 +104,22 @@ class UploadController extends GetxController {
     String videoID,
     String videoFilePath,
   ) async {
+    final compressed = await compressVideoFile(videoFilePath);
+    uploadProgress.value = 0.15;
     try {
-      final compressedVideo = await compressVideoFile(videoFilePath);
-
-      final thumbnailFile = await getThumbNailImage(compressedVideo!.path);
-
       final videoUrl = await uploadVideoToCloudinary(
-        file: compressedVideo,
+        file: compressed,
         videoId: videoID,
       );
-
-      final thumbnailUrl = await uploadImageToImgBB(thumbnailFile!);
-
-      return {"videoUrl": videoUrl, "thumbnailUrl": thumbnailUrl!};
-    } catch (e) {
-      throw Exception("Upload Flow Error: $e");
+      final uri = Uri.parse(videoUrl);
+      final thumbnailUrl = uri
+          .replace(path: uri.path.replaceFirst(RegExp(r'\.[^/.]+$'), '.jpg'))
+          .toString();
+      return {'videoUrl': videoUrl, 'thumbnailUrl': thumbnailUrl};
+    } finally {
+      if (compressed.path != videoFilePath && await compressed.exists()) {
+        await compressed.delete();
+      }
     }
   }
 
@@ -164,10 +130,9 @@ class UploadController extends GetxController {
     required String videoFilePath,
     required BuildContext context,
   }) async {
+    if (isUploading.value) return false;
     uploadProgress.value = 0;
     isUploading.value = true;
-
-    simulateProgress();
 
     try {
       final supabase = SupabaseAuth.supabase;
@@ -227,7 +192,9 @@ class UploadController extends GetxController {
     } catch (e) {
       Get.snackbar(
         "Upload Failed",
-        e.toString(),
+        e is FunctionException
+            ? 'Could not publish video: ${e.details}'
+            : e.toString(),
         snackPosition: SnackPosition.TOP,
         backgroundColor: Colors.red.shade600,
         colorText: Colors.white,

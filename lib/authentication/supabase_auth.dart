@@ -18,17 +18,15 @@ class SupabaseAuth {
   static Future<void> initialize() async {
     // Dotenv should be already loaded in main.dart
     final url = dotenv.env['SUPABASE_URL'];
-    final anonKey = dotenv.env['SUPABASE_ANON_KEY'];
+    final key =
+        dotenv.env['SUPABASE_PUBLISHABLE_KEY'] ??
+        dotenv.env['SUPABASE_ANON_KEY'];
 
-    if (url == null || anonKey == null) {
-      throw Exception(
-          "SUPABASE_URL or SUPABASE_ANON_KEY not found in .env file");
+    if (url == null || key == null) {
+      throw Exception("Supabase URL or client key is missing");
     }
 
-    await Supabase.initialize(
-      url: url,
-      anonKey: anonKey,
-    );
+    await Supabase.initialize(url: url, publishableKey: key);
 
     supabase = Supabase.instance.client;
     _isInitialized = true;
@@ -49,13 +47,16 @@ class SupabaseAuth {
     required String password,
   }) async {
     return await supabase.auth.signInWithPassword(
-        email: email, password: password);
+      email: email,
+      password: password,
+    );
   }
 
   static Future<bool> signInWithProvider(OAuthProvider provider) async {
     return supabase.auth.signInWithOAuth(
       provider,
       redirectTo: authRedirectUrl,
+      authScreenLaunchMode: LaunchMode.externalApplication,
     );
   }
 

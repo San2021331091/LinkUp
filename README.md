@@ -98,7 +98,43 @@ SUPABASE_URL=your_supabase_url
 SUPABASE_ANON_KEY=your_supabase_anon_key
 ```
 
-⚠️ Make sure to replace the placeholders with your actual Supabase credentials.
+Generate the mobile configuration after editing `.env`. The build bundles the
+generated allowlisted asset. Cloudinary credentials, Cloudflare tokens, and
+admin passwords belong outside the mobile bundle.
+
+```bash
+dart tool/prepare_client_config.dart
+```
+
+### Supabase deployment for login, upload, live video, and support
+
+- Enable Google and Facebook in Supabase Auth. Keep the hosted Site URL (the
+  Netlify website) as-is, and add the exact mobile callback
+  `linkup://auth-callback/` under Auth → URL Configuration → Redirect URLs.
+  If this URL is missing from the allowlist, Supabase falls back to the Site
+  URL, which opens the Netlify site after Google login. The same allowlist URL
+  is recorded in `supabase/config.toml`; after linking the CLI to the project,
+  review it with `supabase config diff` and apply it with `supabase config push`.
+  Register the Supabase callback shown in each provider configuration as the
+  redirect URI in its Google or Meta developer dashboard. That provider
+  callback is different from `linkup://auth-callback/`.
+- Apply the checked-in migration to the LinkUp database after the existing
+  application schema. It creates the live catalog and support inbox policies.
+  In Supabase Auth, grant support agents the `admin` role through
+  `app_metadata.role`. Agents with an existing session should sign in again
+  after their role changes.
+- Set `CLOUDINARY_URL`, `CLOUDFLARE_ACCOUNT_ID`, and
+  `CLOUDFLARE_API_TOKEN` as Supabase Edge Function secrets. The Cloudflare
+  token used for live video needs Stream write access. LinkUp image generation
+  also needs Workers AI access and accepts a separate
+  `CLOUDFLARE_AI_API_TOKEN` secret.
+- Deploy `sign-cloudinary-upload`, `publish-video`, `create-live-stream`,
+  `activate-live-stream`, `end-live-stream`, and `generate-linkup-image`
+  with the checked-in function configuration. Each handler verifies the caller
+  with Supabase Auth.
+- On Android, a video exported from Flow opens in Upload when the in-app import
+  succeeds. For browser-based Flow sessions, use Download → MP4, then share
+  that file to LinkUp or pick it with the folder button on the Flow screen.
 
 ---
 

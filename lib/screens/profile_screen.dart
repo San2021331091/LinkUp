@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:get/get.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
@@ -7,7 +8,6 @@ import 'package:share_plus/share_plus.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/controller/profile_controller.dart';
 import 'package:vibely/screens/admin_panel_screen.dart';
-import 'package:vibely/screens/about_screen.dart';
 import 'package:vibely/screens/creator_screens.dart';
 import 'package:vibely/services/linkup_deep_link_service.dart';
 import 'package:vibely/utils/url_opener.dart';
@@ -69,12 +69,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     ).toString();
     final webLink = _getProfileLink(widget.userId);
     await SharePlus.instance.share(
-      ShareParams(
-        text:
-            'View $displayName profile on LinkUp.\n\n'
-            'Open in LinkUp: $appLink\n'
-            'Browser link: $webLink',
-      ),
+      ShareParams(text: _profileShareText(displayName, appLink, webLink)),
     );
   }
 
@@ -272,16 +267,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
         }
 
         final isMe = currentUserId == widget.userId;
-        final adminEmail = dotenv.isInitialized
-            ? dotenv.env['ADMIN_EMAIL']?.trim().toLowerCase()
-            : null;
         final signedInUser = SupabaseAuth.maybeClient?.auth.currentUser;
-        final signedInEmail = signedInUser?.email?.trim().toLowerCase();
         final canOpenAdminPanel =
-            isMe &&
-            adminEmail != null &&
-            adminEmail.isNotEmpty &&
-            signedInEmail == adminEmail;
+            isMe && signedInUser?.appMetadata['role'] == 'admin';
 
         return CustomScrollView(
           slivers: [
@@ -467,6 +455,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
                   const SizedBox(height: 20),
 
+                  if (isMe) ...[
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: _InviteFriendsCard(
+                        referralCode: controller.user.value?.referralCode,
+                        displayName: controller.user.value?.name,
+                        appLink: LinkUpDeepLinkService.profileUri(
+                          userId: currentUserId,
+                        ).toString(),
+                        browserLink: _getProfileLink(currentUserId),
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                  ],
+
                   // ── Action buttons ────────────────────────────
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -525,15 +528,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             ],
                             onTap: () =>
                                 Get.to(() => const HelpSupportScreen()),
-                          ),
-                          _ActionButton(
-                            icon: Icons.info_outline_rounded,
-                            label: 'About LinkUp',
-                            gradient: const [
-                              Color(0xFF334155),
-                              Color(0xFF475569),
-                            ],
-                            onTap: () => Get.to(() => const AboutScreen()),
                           ),
                           if (canOpenAdminPanel)
                             _ActionButton(
@@ -857,6 +851,167 @@ class _ActionButton extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+String _profileShareText(
+  String displayName,
+  String appLink,
+  String browserLink,
+) =>
+    'View $displayName profile on LinkUp.\n\n'
+    'Open in LinkUp: $appLink\n'
+    'Browser link: $browserLink';
+
+class _InviteFriendsCard extends StatelessWidget {
+  const _InviteFriendsCard({
+    this.referralCode,
+    required this.displayName,
+    required this.appLink,
+    required this.browserLink,
+  });
+
+  final String? referralCode;
+  final String? displayName;
+  final String appLink;
+  final String browserLink;
+
+  String get _code => referralCode?.trim().isNotEmpty == true
+      ? referralCode!.trim()
+      : 'Unavailable';
+
+  String get _inviteShareText {
+    final name = displayName?.trim();
+    final label = name == null || name.isEmpty ? 'this' : name;
+    return 'Join $label on LinkUp! Use my 5-digit referral code: $_code\n\n'
+        'Open in LinkUp: $appLink\n'
+        'Browser link: $browserLink';
+  }
+
+  Future<void> _copy(BuildContext context, String value, String label) async {
+    await Clipboard.setData(ClipboardData(text: value));
+    if (context.mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('$label copied')));
+    }
+  }
+
+  Widget _copyField(
+    BuildContext context,
+    String text,
+    String label, {
+    bool isCode = false,
+  }) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: isCode
+            ? Colors.black.withValues(alpha: 0.18)
+            : Colors.white.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          const SizedBox(width: 14),
+          if (!isCode) ...[
+            const Icon(Icons.link, color: Color(0xFFE0D6FF), size: 16),
+            const SizedBox(width: 8),
+          ],
+          Expanded(
+            child: Text(
+              text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: isCode ? Colors.white : const Color(0xFFE0D6FF),
+                letterSpacing: isCode ? 1.7 : 0,
+                fontWeight: isCode ? FontWeight.w600 : FontWeight.normal,
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Copy $label',
+            onPressed: () => _copy(context, text, label),
+            icon: const Icon(Icons.copy_rounded, color: Colors.white, size: 17),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(15),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFF5738E9), Color(0xFF7744F5)],
+        ),
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x443D24D5),
+            blurRadius: 14,
+            offset: Offset(0, 5),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Row(
+            children: [
+              CircleAvatar(
+                backgroundColor: Color(0xFF805DF8),
+                child: Icon(Icons.card_giftcard_rounded, color: Colors.white),
+              ),
+              SizedBox(width: 11),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Invite Friends',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Text(
+                    'Share LinkUp with your friends',
+                    style: TextStyle(color: Color(0xFFE0D6FF), fontSize: 12),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 17),
+          const Text(
+            'YOUR REFERRAL CODE',
+            style: TextStyle(
+              color: Color(0xFFE0D6FF),
+              fontSize: 10,
+              letterSpacing: 1.1,
+            ),
+          ),
+          const SizedBox(height: 5),
+          _copyField(context, _code, 'Referral code', isCode: true),
+          const SizedBox(height: 9),
+          _copyField(context, browserLink, 'Invite link'),
+          const SizedBox(height: 10),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.white,
+              foregroundColor: const Color(0xFF542CE8),
+            ),
+            onPressed: () =>
+                SharePlus.instance.share(ShareParams(text: _inviteShareText)),
+            icon: const Icon(Icons.share_outlined, size: 18),
+            label: const Text('Share Invite'),
+          ),
+        ],
       ),
     );
   }

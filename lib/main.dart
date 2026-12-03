@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -9,9 +11,10 @@ import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/app.dart';
 import 'package:vibely/services/linkup_deep_link_service.dart';
 import 'package:vibely/services/notification_service.dart';
-import 'package:vibely/services/unity_ads_service.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:vibely/screens/reset_password_screen.dart';
+import 'package:vibely/widgets/instertitial_widget.dart';
+import 'package:vibely/widgets/rewarded_ad_widget.dart';
 
 final AppLinks _appLinks = AppLinks();
 bool _authNavigationReady = false;
@@ -20,6 +23,7 @@ bool _pendingOAuthSignIn = false;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  Get.put(AuthenticationController());
 
   try {
     await Firebase.initializeApp();
@@ -29,48 +33,48 @@ Future<void> main() async {
   }
 
   try {
-    await dotenv.load(fileName: ".env");
-
-    await MobileAds.instance.initialize();
-
-    Get.put(AuthenticationController());
-
+    await dotenv.load(fileName: "assets/.env.client");
     await SupabaseAuth.initialize();
   } catch (e, stack) {
     debugPrint("🔥 INIT ERROR: $e");
     debugPrint(stack.toString());
   }
 
-  try {
-    await UnityAdsService.instance.initialize();
-  } catch (e, stack) {
-    debugPrint("Unity Ads initialization failed: $e");
-    debugPrint(stack.toString());
-  }
-
   if (SupabaseAuth.maybeClient != null) {
-    SupabaseAuth.supabase.auth.onAuthStateChange.listen((state) async {
-      if (state.event == AuthChangeEvent.passwordRecovery) {
-        _pendingPasswordRecovery = true;
-        if (_authNavigationReady) {
-          Get.offAll(() => const ResetPasswordScreen());
-          _pendingPasswordRecovery = false;
+    SupabaseAuth.supabase.auth.onAuthStateChange.listen(
+      (state) async {
+        if (state.event == AuthChangeEvent.passwordRecovery) {
+          _pendingPasswordRecovery = true;
+          if (_authNavigationReady) {
+            Get.offAll(() => const ResetPasswordScreen());
+            _pendingPasswordRecovery = false;
+          }
+          return;
         }
-        return;
-      }
 
-      if (state.event != AuthChangeEvent.signedIn || state.session == null) {
-        return;
-      }
-      final provider = state.session!.user.appMetadata['provider'];
-      if (provider == 'google' || provider == 'facebook') {
-        if (_authNavigationReady) {
-          await AuthenticationController.instanceAuth.completeOAuthSignIn();
-        } else {
-          _pendingOAuthSignIn = true;
+        if (state.event != AuthChangeEvent.signedIn ||
+            state.session == null ||
+            AuthenticationController.instanceAuth.handlingPasswordSignIn) {
+          return;
         }
-      }
-    });
+        final providers = state.session!.user.appMetadata['providers'];
+        final provider = state.session!.user.appMetadata['provider'];
+        const socialProviders = {'google', 'facebook'};
+        if (socialProviders.contains(provider) ||
+            (providers is List && providers.any(socialProviders.contains))) {
+          if (_authNavigationReady) {
+            await AuthenticationController.instanceAuth.completeOAuthSignIn();
+          } else {
+            _pendingOAuthSignIn = true;
+          }
+        }
+      },
+      onError: (Object error) {
+        if (_authNavigationReady && Get.context != null) {
+          Get.snackbar('Sign in failed', error.toString());
+        }
+      },
+    );
 
     try {
       await NotificationService.initialize();
@@ -102,6 +106,7 @@ Future<void> main() async {
   );
 
   runApp(const MyApp());
+  unawaited(_initializeAds());
   WidgetsBinding.instance.addPostFrameCallback((_) async {
     _authNavigationReady = true;
     if (_pendingPasswordRecovery) {
@@ -114,8 +119,16 @@ Future<void> main() async {
   });
 }
 
-Future<void> _handleDeepLink(Uri uri) async {
-  debugPrint("🔗 Incoming deep link: $uri");
+Future<void> _initializeAds() async {
+  try {
+    await MobileAds.instance.initialize();
+    InterstitialAdWidget.loadAd();
+    RewardedAdWidget.loadAd();
+  } catch (error) {
+    debugPrint('Google Mobile Ads initialization failed: $error');
+  }
+}
 
+Future<void> _handleDeepLink(Uri uri) async {
   await LinkUpDeepLinkService.handleProfileUri(uri);
 }

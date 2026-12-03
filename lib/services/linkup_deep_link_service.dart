@@ -51,7 +51,18 @@ class LinkUpDeepLinkService {
   }
 
   static Future<void> handleProfileUri(Uri uri) async {
-    final userId = profileUserIdFromUri(uri);
+    var userId = profileUserIdFromUri(uri);
+    if (userId != null) {
+      if (RegExp(r'^\d{5}$').hasMatch(userId)) {
+        final row = await SupabaseAuth.supabase
+            .from('users')
+            .select('uid')
+            .eq('referral_code', userId)
+            .maybeSingle();
+        if (row == null) return;
+        userId = row['uid'] as String?;
+      }
+    }
     if (userId == null) return;
 
     final preferences = await SharedPreferences.getInstance();

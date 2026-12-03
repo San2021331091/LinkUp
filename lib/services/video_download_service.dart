@@ -77,24 +77,40 @@ class VideoDownloadService {
     required String title,
     required String url,
     Map<String, String>? headers,
+    bool requireVideo = false,
     void Function(int received, int total)? onProgress,
   }) async {
-
     final uri = Uri.tryParse(url);
     if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
       throw const FormatException('This video link is invalid.');
     }
 
-    final file = await _downloadFile(videoId, title, _videoExtension(uri.path));
+    final file = await _downloadFile(
+      videoId,
+      title,
+      _videoExtension(requireVideo ? title : uri.path),
+    );
 
     try {
-      await _dio.download(
+      final response = await _dio.download(
         url,
         file.path,
         deleteOnError: true,
         options: Options(headers: headers),
         onReceiveProgress: onProgress,
       );
+      if (requireVideo) {
+        final type = response.headers
+            .value(Headers.contentTypeHeader)
+            ?.split(';')
+            .first;
+        if ((type != null &&
+                !type.startsWith('video/') &&
+                type != 'application/octet-stream') ||
+            await file.length() == 0) {
+          throw const FormatException('The download did not contain a video.');
+        }
+      }
     } catch (_) {
       if (await file.exists()) await file.delete();
       rethrow;
@@ -128,7 +144,11 @@ class VideoDownloadService {
     );
   }
 
-  Future<File> _downloadFile(String videoId, String title, String extension) async {
+  Future<File> _downloadFile(
+    String videoId,
+    String title,
+    String extension,
+  ) async {
     final externalRoot = await getExternalStorageDirectory();
     final appRoot = externalRoot ?? await getApplicationDocumentsDirectory();
     final directory = Directory(

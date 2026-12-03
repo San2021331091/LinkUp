@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:vibely/screens/legal_information_screen.dart';
+import 'package:vibely/widgets/banner_widget.dart';
 
 class AboutScreen extends StatelessWidget {
   const AboutScreen({super.key});
@@ -23,6 +24,7 @@ class AboutScreen extends StatelessWidget {
         backgroundColor: _background,
         foregroundColor: Colors.white,
       ),
+      bottomNavigationBar: const BannerAdWidget(),
       body: SafeArea(
         top: false,
         child: LayoutBuilder(

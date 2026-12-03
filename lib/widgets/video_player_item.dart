@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:vibely/controller/video_feed_controller.dart';
+import 'package:vibely/widgets/instertitial_widget.dart';
+import 'package:vibely/widgets/rewarded_ad_widget.dart';
 import 'package:video_player/video_player.dart';
 
 class _VideoProgressState {
@@ -61,6 +63,8 @@ class _VideoPlayerItemState extends State<VideoPlayerItem>
   bool _isDisposed = false;
   bool _userPaused = false;
   bool _viewTracked = false;
+  bool _videoAdBreakHandled = false;
+  bool _isVideoAdBreakInProgress = false;
   bool _isScrubbing = false;
   double _scrubFraction = 0.0;
   bool _showPlayPulse = false;
@@ -107,6 +111,8 @@ class _VideoPlayerItemState extends State<VideoPlayerItem>
     });
 
     if (!widget.previewOnly) {
+      InterstitialAdWidget.loadAd();
+      RewardedAdWidget.loadAd();
       _initializeVideo();
     }
   }
@@ -120,7 +126,11 @@ class _VideoPlayerItemState extends State<VideoPlayerItem>
       _disposeController();
       _userPaused = false;
       _viewTracked = false;
+      _videoAdBreakHandled = false;
+      _isVideoAdBreakInProgress = false;
       if (!widget.previewOnly) {
+        InterstitialAdWidget.loadAd();
+        RewardedAdWidget.loadAd();
         _initializeVideo();
       }
       return;
@@ -225,8 +235,10 @@ class _VideoPlayerItemState extends State<VideoPlayerItem>
     final ctrl = _controller;
     if (ctrl == null || !_isInitialized || _hasError) return;
 
-    final shouldPlay =
-        widget.isActive && !widget.isPausedExternally && !_userPaused;
+    final shouldPlay = widget.isActive &&
+        !widget.isPausedExternally &&
+        !_userPaused &&
+        !_isVideoAdBreakInProgress;
 
     if (shouldPlay && !ctrl.value.isPlaying) {
       await ctrl.play();
@@ -258,8 +270,30 @@ class _VideoPlayerItemState extends State<VideoPlayerItem>
       }
     }
 
+    final isLongVideo = duration > const Duration(seconds: 60);
+    final adBreakPosition = isLongVideo
+        ? Duration(milliseconds: duration.inMilliseconds ~/ 2)
+        : Duration(
+            milliseconds: (duration.inMilliseconds - 500)
+                .clamp(0, duration.inMilliseconds)
+                .toInt(),
+          );
+    if (!_videoAdBreakHandled &&
+        !_isVideoAdBreakInProgress &&
+        widget.isActive &&
+        !widget.isPausedExternally &&
+        !_userPaused &&
+        value.isPlaying &&
+        duration > Duration.zero &&
+        position >= adBreakPosition) {
+      _videoAdBreakHandled = true;
+      unawaited(_runVideoAdBreak(atVideoEnd: !isLongVideo));
+      return;
+    }
+
     // Seamlessly loop when the active video finishes.
-    if (duration.inMilliseconds > 0 &&
+    if (!_isVideoAdBreakInProgress &&
+        duration.inMilliseconds > 0 &&
         position >= duration - const Duration(milliseconds: 250)) {
       if (widget.isActive && !widget.isPausedExternally && !_userPaused) {
         ctrl.seekTo(Duration.zero).then((_) {
@@ -273,6 +307,98 @@ class _VideoPlayerItemState extends State<VideoPlayerItem>
         });
       }
     }
+  }
+
+  Future<void> _runVideoAdBreak({required bool atVideoEnd}) async {
+    final controller = _controller;
+    if (controller == null || _isVideoAdBreakInProgress) return;
+
+    _isVideoAdBreakInProgress = true;
+    try {
+      await controller.pause();
+      await InterstitialAdWidget.showAd();
+
+      if (mounted && !_isDisposed && widget.isActive) {
+        await _offerRewardedAd();
+      }
+    } catch (error) {
+      debugPrint('Video ad break failed (${widget.videoId}): $error');
+    } finally {
+      _isVideoAdBreakInProgress = false;
+      final currentController = _controller;
+      if (mounted && !_isDisposed && currentController != null) {
+        try {
+          if (atVideoEnd) await currentController.seekTo(Duration.zero);
+          await _syncPlayback();
+        } catch (error) {
+          debugPrint('Could not resume video after its ad break: $error');
+        }
+      }
+    }
+  }
+
+  Future<void> _offerRewardedAd() async {
+    if (!RewardedAdWidget.isReady.value || !mounted || !widget.isActive) return;
+
+    final watchAd = await showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: const Color(0xFF111827),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(22, 18, 22, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Watch a rewarded ad?',
+                style: Theme.of(sheetContext).textTheme.titleLarge?.copyWith(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Choose to watch a rewarded ad. Every 1,000 verified ads earn 5 coins; you can skip it.',
+                style: TextStyle(color: Color(0xFFD1D5DB), height: 1.4),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextButton(
+                      onPressed: () => Navigator.of(sheetContext).pop(false),
+                      child: const Text('Skip'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: () => Navigator.of(sheetContext).pop(true),
+                      child: const Text('Watch ad'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (watchAd != true || !mounted || _isDisposed) return;
+    await RewardedAdWidget.showAdAndWait(() {
+      if (mounted) {
+        Get.snackbar(
+          'Reward earned',
+          'Your ad view is being verified. Every 1,000 verified ads earn 5 coins.',
+          snackPosition: SnackPosition.BOTTOM,
+        );
+      }
+    });
   }
 
   void _disposeController() {

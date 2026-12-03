@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show FunctionException;
+import 'package:vibely/authentication/supabase_auth.dart';
 
 class LinkUpAIService {
   LinkUpAIService()
@@ -16,7 +18,6 @@ class LinkUpAIService {
 
   static const _openRouterUrl = 'https://openrouter.ai/api/v1/chat/completions';
   static const _tavilySearchUrl = 'https://api.tavily.com/search';
-  static const _cloudflareModel = '@cf/black-forest-labs/flux-1-schnell';
 
   final Dio _dio;
 
@@ -28,8 +29,6 @@ class LinkUpAIService {
 
   String? get _openRouterApiKey => _setting('OPENROUTER_API_KEY');
   String? get _tavilyApiKey => _setting('TAVILY_API_KEY');
-  String? get _cloudflareAccountId => _setting('CLOUDFLARE_ACCOUNT_ID');
-  String? get _cloudflareApiToken => _setting('CLOUDFLARE_API_TOKEN');
 
   String get _openRouterModel =>
       _setting('OPENROUTER_MODEL') ?? 'deepseek/deepseek-v4.1-flash-1017';
@@ -38,8 +37,7 @@ class LinkUpAIService {
 
   bool get isSearchConfigured => _tavilyApiKey != null;
 
-  bool get isImageConfigured =>
-      _cloudflareAccountId != null && _cloudflareApiToken != null;
+  bool get isImageConfigured => SupabaseAuth.currentUserId.isNotEmpty;
 
   Future<String> chat(List<Map<String, String>> messages) async {
     final apiKey = _openRouterApiKey;
@@ -148,12 +146,9 @@ class LinkUpAIService {
   }
 
   Future<GeneratedAIImage> generateImage(String prompt) async {
-    final accountId = _cloudflareAccountId;
-    final apiToken = _cloudflareApiToken;
-    if (accountId == null || apiToken == null) {
-      throw const LinkUpAIException(
-        'CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN are required in the app .env file.',
-      );
+    final client = SupabaseAuth.maybeClient;
+    if (client == null || !isImageConfigured) {
+      throw const LinkUpAIException('Sign in to generate an image.');
     }
     final cleanedPrompt = prompt.trim();
     if (cleanedPrompt.isEmpty || cleanedPrompt.length > 2048) {
@@ -162,38 +157,12 @@ class LinkUpAIService {
       );
     }
 
-    final endpoint = Uri.parse(
-      'https://api.cloudflare.com/client/v4/accounts/'
-      '${Uri.encodeComponent(accountId)}/ai/run/$_cloudflareModel',
-    );
-
     try {
-      final response = await _dio.post<dynamic>(
-        endpoint.toString(),
-        data: {'prompt': cleanedPrompt},
-        options: Options(
-          contentType: Headers.jsonContentType,
-          responseType: ResponseType.bytes,
-          headers: {'Authorization': 'Bearer $apiToken'},
-        ),
+      final response = await client.functions.invoke(
+        'generate-linkup-image',
+        body: {'prompt': cleanedPrompt},
       );
-
-      final contentType = response.headers
-          .value(Headers.contentTypeHeader)
-          ?.split(';')
-          .first
-          .trim()
-          .toLowerCase();
       final responseBytes = response.data;
-      if (responseBytes is List<int> &&
-          contentType != null &&
-          contentType.startsWith('image/')) {
-        return GeneratedAIImage(
-          bytes: Uint8List.fromList(responseBytes),
-          mimeType: contentType,
-        );
-      }
-
       final body = _decodeCloudflareResponse(responseBytes);
       if (body is GeneratedAIImage) return body;
       final result = body is Map && body['result'] is Map
@@ -219,8 +188,13 @@ class LinkUpAIService {
         bytes: base64Decode(encodedImage),
         mimeType: dataUriMatch?.group(1) ?? 'image/jpeg',
       );
-    } on DioException catch (error) {
-      throw _toAIException(error);
+    } on FunctionException catch (error) {
+      final details = error.details;
+      throw LinkUpAIException(
+        details is Map && details['error'] is String
+            ? details['error'] as String
+            : 'Image generation failed.',
+      );
     } on FormatException {
       throw const LinkUpAIException('The generated image could not be read.');
     }

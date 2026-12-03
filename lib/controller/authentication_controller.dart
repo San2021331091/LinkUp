@@ -17,6 +17,7 @@ class AuthenticationController extends GetxController {
 
   final RxBool isLoading = false.obs;
   final RxBool obscurePassword = true.obs;
+  bool handlingPasswordSignIn = false;
 
   // ====================== IMAGE PICKERS ======================
   Future<void> chooseImageFromGallery() async {
@@ -33,36 +34,13 @@ class AuthenticationController extends GetxController {
     }
   }
 
- Future<void> checkUserLoggedIn() async {
-  final user = SupabaseAuth.supabase.auth.currentUser;
-
-  if (user != null) {
-    // Check if this user's UID exists in the 'users' table
-    final existingUser = await SupabaseAuth.supabase
-        .from('users')
-        .select()
-        .eq('uid', user.id)
-        .maybeSingle();
-
-    if (existingUser != null) {
-      // User exists in table, go to HomeScreen
-      Get.offAll(() => const HomeScreen());
-    } else {
-      // UID not found in users table, force login again
-      await SupabaseAuth.signOut();
+  Future<void> checkUserLoggedIn() async {
+    if (SupabaseAuth.maybeClient?.auth.currentUser == null) {
       Get.offAll(() => const LoginScreen());
-      Get.snackbar(
-        "Error",
-        "User not found in database. Please login again.",
-        backgroundColor: Colors.red,
-        colorText: Colors.white,
-      );
+      return;
     }
-  } else {
-    // No auth user, go to LoginScreen
-    Get.offAll(() => const LoginScreen());
+    await completeOAuthSignIn();
   }
-}
 
   Future<void> captureImageWithCamera() async {
     final pickedImageFile = await ImagePicker().pickImage(
@@ -91,6 +69,7 @@ class AuthenticationController extends GetxController {
     String? imageUrl,
   }) async {
     isLoading.value = true;
+    handlingPasswordSignIn = true;
     try {
       final response = await SupabaseAuth.supabase.auth.signInWithPassword(
         email: email.trim(),
@@ -130,6 +109,7 @@ class AuthenticationController extends GetxController {
         colorText: Colors.white,
       );
     } finally {
+      handlingPasswordSignIn = false;
       isLoading.value = false;
     }
   }
@@ -137,7 +117,9 @@ class AuthenticationController extends GetxController {
   Future<void> signInWithProvider(OAuthProvider provider) async {
     isLoading.value = true;
     try {
-      await SupabaseAuth.signInWithProvider(provider);
+      if (!await SupabaseAuth.signInWithProvider(provider)) {
+        throw StateError('Could not open the sign-in browser.');
+      }
     } catch (e) {
       Get.snackbar(
         'Sign in failed',
@@ -150,7 +132,15 @@ class AuthenticationController extends GetxController {
     }
   }
 
-  Future<void> completeOAuthSignIn() async {
+  Future<void>? _profileSetup;
+
+  Future<void> completeOAuthSignIn() {
+    return _profileSetup ??= _completeOAuthSignIn().whenComplete(() {
+      _profileSetup = null;
+    });
+  }
+
+  Future<void> _completeOAuthSignIn() async {
     final authUser = SupabaseAuth.supabase.auth.currentUser;
     if (authUser == null) return;
 
@@ -164,27 +154,40 @@ class AuthenticationController extends GetxController {
       if (existingUser == null) {
         final metadata = authUser.userMetadata ?? const <String, dynamic>{};
         final email = authUser.email;
-        final displayName = (metadata['full_name'] ?? metadata['name'] ??
-                email?.split('@').first ??
-                'LinkUp user')
-            .toString()
-            .trim();
-        await SupabaseAuth.supabase.from('users').insert({
-          'uid': authUser.id,
-          'name': displayName.isEmpty ? 'LinkUp user' : displayName,
-          'email': email,
-          'image': metadata['avatar_url'] is String
-              ? metadata['avatar_url']
-              : metadata['picture'] is String
-              ? metadata['picture']
-              : null,
-          'followers_count': 0,
-          'following': <String>[],
-        });
+        final displayName =
+            (metadata['full_name'] ??
+                    metadata['name'] ??
+                    email?.split('@').first ??
+                    'LinkUp user')
+                .toString()
+                .trim();
+        await SupabaseAuth.supabase
+            .from('users')
+            .upsert(
+              {
+                'uid': authUser.id,
+                'name': displayName.isEmpty ? 'LinkUp user' : displayName,
+                'email': email,
+                'image': metadata['avatar_url'] is String
+                    ? metadata['avatar_url']
+                    : metadata['picture'] is String
+                    ? metadata['picture']
+                    : null,
+                'followers_count': 0,
+                'following': <String>[],
+              },
+              onConflict: 'uid',
+              ignoreDuplicates: true,
+            );
       }
 
-      Get.offAll(() => const HomeScreen());
+      if (SupabaseAuth.currentUserId == authUser.id &&
+          Get.currentRoute != '/ResetPasswordScreen' &&
+          Get.currentRoute != '/HomeScreen') {
+        Get.offAll(() => const HomeScreen());
+      }
     } catch (e) {
+      Get.offAll(() => const LoginScreen());
       Get.snackbar(
         'Profile setup failed',
         e.toString(),

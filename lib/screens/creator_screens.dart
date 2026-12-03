@@ -1,3 +1,4 @@
+import 'package:vibely/screens/support_inbox_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -207,6 +208,8 @@ class _WalletScreenState extends State<WalletScreen> {
   double _videoEarning = 0;
   double _adEarning = 0;
   double _reserved = 0;
+  int _verifiedAdViews = 0;
+  int _earnedAdCoins = 0;
   List<Map<String, dynamic>> _transactions = [];
   List<Map<String, dynamic>> _withdrawals = [];
 
@@ -236,17 +239,24 @@ class _WalletScreenState extends State<WalletScreen> {
             .select('amount, method, status, created_at')
             .order('created_at', ascending: false)
             .limit(12),
+        client.rpc('get_my_rewarded_ad_coins'),
       ]);
       final summaryRows = results[0] as List;
       final summary = summaryRows.isEmpty
           ? <String, dynamic>{}
           : Map<String, dynamic>.from(summaryRows.first as Map);
+      final coinRows = results[3] as List;
+      final coinSummary = coinRows.isEmpty
+          ? <String, dynamic>{}
+          : Map<String, dynamic>.from(coinRows.first as Map);
       if (!mounted) return;
       setState(() {
         _videoEarning = _asDouble(summary['video_earning']);
         _adEarning = _asDouble(summary['ad_earning']);
         _reserved = _asDouble(summary['reserved_withdrawals']);
         _balance = _asDouble(summary['available_balance']);
+        _verifiedAdViews = _asInt(coinSummary['verified_ad_views']);
+        _earnedAdCoins = _asInt(coinSummary['earned_coins']);
         _transactions = (results[1] as List)
             .map((row) => Map<String, dynamic>.from(row as Map))
             .toList();
@@ -268,7 +278,7 @@ class _WalletScreenState extends State<WalletScreen> {
     RewardedAdWidget.showAd(
       () => Get.snackbar(
         'Ad completed',
-        'Your ৳1 reward is being verified and will appear in your wallet.',
+        'Your ad view is being verified. Every 1,000 verified ads earn 5 coins.',
         snackPosition: SnackPosition.BOTTOM,
       ),
       onClosed: () async {
@@ -296,9 +306,11 @@ class _WalletScreenState extends State<WalletScreen> {
                 SizedBox(
                   height: 54,
                   child: OutlinedButton.icon(
-                    onPressed: () => Get.to(
-                      () => WithdrawScreen(balance: _balance),
-                    )?.then((_) => _load()),
+                    onPressed: _balance >= 100
+                        ? () => Get.to(
+                            () => WithdrawScreen(balance: _balance),
+                          )?.then((_) => _load())
+                        : null,
                     style: OutlinedButton.styleFrom(
                       foregroundColor: Colors.white,
                       side: BorderSide(
@@ -309,7 +321,11 @@ class _WalletScreenState extends State<WalletScreen> {
                       ),
                     ),
                     icon: const Icon(Icons.south_west_rounded),
-                    label: const Text('Withdraw'),
+                    label: Text(
+                      _balance >= 100
+                          ? 'Withdraw'
+                          : 'Withdraw (minimum Tk 100)',
+                    ),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -346,6 +362,11 @@ class _WalletScreenState extends State<WalletScreen> {
                   },
                 ),
                 const SizedBox(height: 12),
+                _RewardedAdCoinsCard(
+                  verifiedAdViews: _verifiedAdViews,
+                  earnedCoins: _earnedAdCoins,
+                ),
+                const SizedBox(height: 12),
                 ValueListenableBuilder<bool>(
                   valueListenable: RewardedAdWidget.isReady,
                   builder: (context, ready, _) => SizedBox(
@@ -364,7 +385,7 @@ class _WalletScreenState extends State<WalletScreen> {
                       icon: const Icon(Icons.play_arrow_rounded),
                       label: Text(
                         ready
-                            ? 'Watch an ad · earn ৳1'
+                            ? 'Watch ads to earn coins'
                             : 'Loading a rewarded ad…',
                         style: const TextStyle(color: Colors.white),
                       ),
@@ -373,7 +394,7 @@ class _WalletScreenState extends State<WalletScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Your ad reward is added after AdMob verifies the completed view.',
+                  'Every 1,000 verified ads earn 5 coins. 1 coin = 0.01 TK; 10,000 coins = 100 TK.',
                   textAlign: TextAlign.center,
                   style: GoogleFonts.poppins(color: _mutedText, fontSize: 11),
                 ),
@@ -530,13 +551,13 @@ class _WithdrawScreenState extends State<WithdrawScreen> {
                   ),
                   decoration: const InputDecoration(
                     labelText: 'Amount (৳)',
-                    hintText: 'Minimum ৳100',
+                    hintText: 'Minimum Tk 100 (10,000 coins)',
                     prefixIcon: Icon(Icons.payments_outlined),
                   ),
                   validator: (value) {
                     final amount = double.tryParse(value?.trim() ?? '');
                     if (amount == null || amount < 100) {
-                      return 'Minimum withdrawal is ৳100.';
+                      return 'Minimum withdrawal is Tk 100 (10,000 coins).';
                     }
                     if (amount > widget.balance) {
                       return 'Amount is greater than your available balance.';
@@ -589,13 +610,41 @@ class AccountInformationScreen extends StatefulWidget {
 }
 
 class _AccountInformationScreenState extends State<AccountInformationScreen> {
+  static const _deviceInfoChannel = MethodChannel('linkup/device_info');
+
   Map<String, dynamic>? _profile;
+  String _deviceBrand = 'Loading…';
+  String _deviceModel = 'Loading…';
   bool _loading = true;
 
   @override
   void initState() {
     super.initState();
     _load();
+    _loadDeviceInfo();
+  }
+
+  Future<void> _loadDeviceInfo() async {
+    try {
+      final info = await _deviceInfoChannel.invokeMapMethod<String, dynamic>(
+        'getDeviceInfo',
+      );
+      if (!mounted) return;
+      setState(() {
+        _deviceBrand = info?['brand']?.toString().trim().isNotEmpty == true
+            ? info!['brand'].toString()
+            : 'Unavailable';
+        _deviceModel = info?['model']?.toString().trim().isNotEmpty == true
+            ? info!['model'].toString()
+            : 'Unavailable';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _deviceBrand = 'Unavailable';
+        _deviceModel = 'Unavailable';
+      });
+    }
   }
 
   Future<void> _load() async {
@@ -671,6 +720,18 @@ class _AccountInformationScreenState extends State<AccountInformationScreen> {
                         icon: Icons.verified_user_outlined,
                         label: 'Sign-in method',
                         value: providerName,
+                        copyable: false,
+                      ),
+                      (
+                        icon: Icons.phone_android_rounded,
+                        label: 'Device brand',
+                        value: _deviceBrand,
+                        copyable: false,
+                      ),
+                      (
+                        icon: Icons.smartphone_rounded,
+                        label: 'Device model',
+                        value: _deviceModel,
                         copyable: false,
                       ),
                     ];
@@ -814,6 +875,7 @@ class HelpSupportScreen extends StatefulWidget {
 
 class _HelpSupportScreenState extends State<HelpSupportScreen> {
   bool _loading = true;
+  String? _ticketError;
   List<Map<String, dynamic>> _tickets = [];
 
   @override
@@ -827,19 +889,26 @@ class _HelpSupportScreenState extends State<HelpSupportScreen> {
       final rows = await SupabaseAuth.supabase
           .from('support_tickets')
           .select('id, subject, status, created_at')
+          .eq('user_id', SupabaseAuth.currentUserId)
           .order('created_at', ascending: false)
-          .limit(10);
+          .limit(100);
       if (mounted) {
         setState(() {
           _tickets = (rows as List)
               .map((row) => Map<String, dynamic>.from(row as Map))
               .toList();
           _loading = false;
+          _ticketError = null;
         });
       }
     } catch (error) {
       debugPrint('Could not load support tickets: $error');
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _ticketError = 'Could not load support tickets.';
+        });
+      }
     }
   }
 
@@ -970,6 +1039,11 @@ class _HelpSupportScreenState extends State<HelpSupportScreen> {
           const SizedBox(height: 8),
           if (_loading)
             const Center(child: CircularProgressIndicator())
+          else if (_ticketError != null)
+            TextButton(
+              onPressed: _load,
+              child: Text('$_ticketError Tap to retry.'),
+            )
           else if (_tickets.isEmpty)
             const _EmptyState(
               icon: Icons.inbox_outlined,
@@ -978,12 +1052,20 @@ class _HelpSupportScreenState extends State<HelpSupportScreen> {
             )
           else
             ..._tickets.map(
-              (ticket) => _HistoryCard(
-                title: ticket['subject']?.toString() ?? 'Support ticket',
-                subtitle:
-                    '${ticket['status'] ?? 'open'} · ${_formatDate(ticket['created_at'])}',
-                amount: '',
-                icon: Icons.support_agent_outlined,
+              (ticket) => ListTile(
+                onTap: () async {
+                  await Get.to(
+                    () =>
+                        SupportThreadScreen(ticketId: ticket['id'].toString()),
+                  );
+                  if (mounted) await _load();
+                },
+                leading: const Icon(Icons.support_agent_outlined),
+                trailing: const Icon(Icons.chevron_right),
+                title: Text(ticket['subject']?.toString() ?? 'Support ticket'),
+                subtitle: Text(
+                  '${ticket['status'] ?? 'open'} ? ${_formatDate(ticket['created_at'])}',
+                ),
               ),
             ),
         ],
@@ -1038,6 +1120,64 @@ class _CreatorPage extends StatelessWidget {
                 : RefreshIndicator(onRefresh: onRefresh!, child: child),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _RewardedAdCoinsCard extends StatelessWidget {
+  const _RewardedAdCoinsCard({
+    required this.verifiedAdViews,
+    required this.earnedCoins,
+  });
+
+  final int verifiedAdViews;
+  final int earnedCoins;
+
+  @override
+  Widget build(BuildContext context) {
+    const adsPerCoin = 200;
+    final progress = verifiedAdViews % adsPerCoin;
+    final adsUntilNextCoin = adsPerCoin - progress;
+
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.monetization_on_rounded, color: Colors.amber),
+              const SizedBox(width: 9),
+              Expanded(child: Text('Lifetime ad coins', style: _sectionStyle)),
+              Text('$_earnedCoins coins', style: _valueStyle),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '$verifiedAdViews verified ads · 1,000 ads earn 5 coins.',
+            style: GoogleFonts.poppins(color: _mutedText, fontSize: 12),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '1 coin = Tk 0.01 · 10,000 coins = Tk 100 minimum withdrawal.',
+            style: GoogleFonts.poppins(color: _mutedText, fontSize: 12),
+          ),
+          const SizedBox(height: 12),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              value: progress / adsPerCoin,
+              minHeight: 7,
+              backgroundColor: Colors.white12,
+              color: _accentColor,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            '$adsUntilNextCoin verified ads to the next coin',
+            style: GoogleFonts.poppins(color: _mutedText, fontSize: 11),
+          ),
+        ],
       ),
     );
   }

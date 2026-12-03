@@ -1,5 +1,5 @@
+import 'package:vibely/screens/support_inbox_screen.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/widgets/video_post_edit_dialog.dart';
@@ -12,12 +12,9 @@ class AdminPanelScreen extends StatefulWidget {
 }
 
 class _AdminPanelScreenState extends State<AdminPanelScreen> {
-  final TextEditingController _password = TextEditingController();
-  bool _signedIn = false;
   String? _error;
   bool _busy = false;
   bool _checkingAdminAccess = true;
-  bool _adminEmailMatches = false;
   String? _adminRole;
   String? _accessRefreshError;
   Map<String, dynamic>? _overview;
@@ -29,16 +26,7 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
   int _userCount = 0;
   int _videoCount = 0;
 
-  String? get _configuredAdminEmail =>
-      dotenv.isInitialized ? dotenv.env['ADMIN_EMAIL']?.trim() : null;
-  String? get _configuredAdminPassword =>
-      dotenv.isInitialized ? dotenv.env['ADMIN_PASSWORD'] : null;
-  bool get _isCurrentAdminAccount =>
-      _adminEmailMatches && _adminRole?.toLowerCase() == 'admin';
-
-  bool get _credentialsConfigured =>
-      (_configuredAdminEmail?.isNotEmpty ?? false) &&
-      (_configuredAdminPassword?.isNotEmpty ?? false);
+  bool get _isCurrentAdminAccount => _adminRole == 'admin';
 
   @override
   void initState() {
@@ -55,101 +43,27 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
     }
 
     final client = SupabaseAuth.maybeClient;
-    if (client == null) {
-      if (!mounted) return;
-      setState(() {
-        _adminEmailMatches = false;
-        _adminRole = null;
-        _checkingAdminAccess = false;
-        _accessRefreshError = 'Supabase is not configured in this build.';
-      });
-      return;
-    }
-
     try {
-      // Refresh the JWT so changes to raw_app_meta_data are reflected in the
-      // role claim used by this screen and Supabase RLS policies.
+      if (client == null) throw StateError('Supabase is unavailable.');
       final refreshed = await client.auth.refreshSession();
-      final user = refreshed.user ?? client.auth.currentUser;
-      final configured = _configuredAdminEmail?.trim().toLowerCase();
-      final currentEmail = user?.email?.trim().toLowerCase();
-      final role = user?.appMetadata['role']?.toString().trim().toLowerCase();
       if (!mounted) return;
       setState(() {
-        _adminEmailMatches =
-            configured != null &&
-            configured.isNotEmpty &&
-            configured == currentEmail;
-        _adminRole = role;
+        _adminRole = refreshed.user?.appMetadata['role']?.toString();
         _checkingAdminAccess = false;
       });
+      if (_isCurrentAdminAccount) await _loadDashboard();
     } catch (error) {
       if (!mounted) return;
-      final user = client.auth.currentUser;
-      final configured = _configuredAdminEmail?.trim().toLowerCase();
-      final currentEmail = user?.email?.trim().toLowerCase();
       setState(() {
-        _adminEmailMatches =
-            configured != null &&
-            configured.isNotEmpty &&
-            configured == currentEmail;
-        _adminRole = user?.appMetadata['role']?.toString().trim().toLowerCase();
+        _adminRole = null;
         _checkingAdminAccess = false;
         _accessRefreshError = error.toString();
       });
     }
   }
 
-  @override
-  void dispose() {
-    _password.dispose();
-    super.dispose();
-  }
-
-  Future<void> _signIn() async {
-    if (_busy) return;
-    FocusScope.of(context).unfocus();
-    if (!_credentialsConfigured) {
-      setState(
-        () =>
-            _error = 'Set ADMIN_EMAIL and ADMIN_PASSWORD in the app .env file.',
-      );
-      return;
-    }
-    if (_password.text != _configuredAdminPassword) {
-      setState(() => _error = 'Admin password is incorrect.');
-      return;
-    }
-    if (SupabaseAuth.maybeClient == null) {
-      setState(() => _error = 'The app is not connected to Supabase.');
-      return;
-    }
-    if (_checkingAdminAccess) {
-      setState(
-        () => _error = 'Checking the Supabase admin role. Try again shortly.',
-      );
-      return;
-    }
-    if (!_isCurrentAdminAccount) {
-      setState(
-        () => _error =
-            'This Supabase session is not recognized as the configured admin account. Refresh access, then sign out and sign back in if needed.',
-      );
-      return;
-    }
-    setState(() => _error = null);
-    try {
-      setState(() => _signedIn = true);
-      await _loadDashboard();
-    } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
   Future<void> _loadDashboard() async {
-    if (!_signedIn || _busy) return;
+    if (!_isCurrentAdminAccount || _busy) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -268,22 +182,6 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
     }
   }
 
-  void _signOut() {
-    setState(() {
-      _signedIn = false;
-      _overview = null;
-      _users = [];
-      _videos = [];
-      _statuses = [];
-      _comments = [];
-      _earnings = [];
-      _userCount = 0;
-      _videoCount = 0;
-      _error = null;
-      _password.clear();
-    });
-  }
-
   @override
   Widget build(BuildContext context) {
     if (_checkingAdminAccess) {
@@ -312,48 +210,35 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
             style: GoogleFonts.poppins(fontWeight: FontWeight.w600),
           ),
           actions: [
-            if (_signedIn) ...[
-              IconButton(
-                tooltip: 'Refresh data',
-                onPressed: _busy ? null : () => _loadDashboard(),
-                icon: const Icon(Icons.refresh_rounded),
+            IconButton(
+              tooltip: 'Support inbox',
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(builder: (_) => const SupportInboxScreen()),
               ),
-              IconButton(
-                tooltip: 'Sign out',
-                onPressed: _signOut,
-                icon: const Icon(Icons.logout_rounded),
-              ),
-            ],
+              icon: const Icon(Icons.support_agent_outlined),
+            ),
+            IconButton(
+              tooltip: 'Refresh data',
+              onPressed: _busy ? null : _loadDashboard,
+              icon: const Icon(Icons.refresh_rounded),
+            ),
           ],
-          bottom: !_signedIn
-              ? null
-              : const TabBar(
-                  isScrollable: true,
-                  tabs: [
-                    Tab(icon: Icon(Icons.dashboard_outlined), text: 'Overview'),
-                    Tab(
-                      icon: Icon(Icons.people_outline_rounded),
-                      text: 'Users',
-                    ),
-                    Tab(
-                      icon: Icon(Icons.video_library_outlined),
-                      text: 'Videos',
-                    ),
-                    Tab(
-                      icon: Icon(Icons.auto_awesome_outlined),
-                      text: 'Statuses',
-                    ),
-                    Tab(
-                      icon: Icon(Icons.chat_bubble_outline_rounded),
-                      text: 'Comments',
-                    ),
-                    Tab(icon: Icon(Icons.payments_outlined), text: 'Earnings'),
-                  ],
-                ),
+          bottom: const TabBar(
+            isScrollable: true,
+            tabs: [
+              Tab(icon: Icon(Icons.dashboard_outlined), text: 'Overview'),
+              Tab(icon: Icon(Icons.people_outline_rounded), text: 'Users'),
+              Tab(icon: Icon(Icons.video_library_outlined), text: 'Videos'),
+              Tab(icon: Icon(Icons.auto_awesome_outlined), text: 'Statuses'),
+              Tab(
+                icon: Icon(Icons.chat_bubble_outline_rounded),
+                text: 'Comments',
+              ),
+              Tab(icon: Icon(Icons.payments_outlined), text: 'Earnings'),
+            ],
+          ),
         ),
-        body: !_signedIn
-            ? _buildLogin()
-            : _busy && _overview == null
+        body: _busy && _overview == null
             ? const Center(
                 child: CircularProgressIndicator(color: Color(0xFF5CE0B5)),
               )
@@ -454,124 +339,8 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
     ),
   );
 
-  String get _accessDeniedMessage {
-    if (!_adminEmailMatches) {
-      return 'The signed-in Supabase user does not match ADMIN_EMAIL in the app .env. Sign in to the matching account, then refresh access.';
-    }
-    if (_adminRole != 'admin') {
-      return 'Supabase shows this account role as "${_adminRole ?? 'missing'}". Set app_metadata.role to "admin" for this user, refresh access, and sign in again if prompted.';
-    }
-    return 'Admin access could not be verified. Refresh access or sign in again.';
-  }
-
-  Widget _buildLogin() {
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 440),
-          child: Card(
-            color: const Color(0xFF172033),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(24),
-              side: const BorderSide(color: Colors.white10),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Icon(
-                    Icons.admin_panel_settings_rounded,
-                    color: Color(0xFF8B5CF6),
-                    size: 42,
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    'Administrator sign in',
-                    textAlign: TextAlign.center,
-                    style: GoogleFonts.poppins(
-                      color: Colors.white,
-                      fontSize: 20,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'The signed-in Supabase admin account is detected automatically. Enter the admin password to continue.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.white60, height: 1.4),
-                  ),
-                  if (!_credentialsConfigured) ...[
-                    const SizedBox(height: 14),
-                    const Text(
-                      'Set ADMIN_EMAIL and ADMIN_PASSWORD in the app .env to enable admin access.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.amberAccent, fontSize: 12),
-                    ),
-                  ],
-                  const SizedBox(height: 22),
-                  TextField(
-                    controller: _password,
-                    obscureText: true,
-                    onSubmitted: (_) => _signIn(),
-                    style: const TextStyle(color: Colors.white),
-                    decoration: _inputDecoration(
-                      'Admin password',
-                      Icons.lock_outline_rounded,
-                    ),
-                  ),
-                  if (_error != null) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      _error!,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.orangeAccent),
-                    ),
-                  ],
-                  const SizedBox(height: 18),
-                  FilledButton(
-                    onPressed: _busy || !_credentialsConfigured
-                        ? null
-                        : _signIn,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFF6D28D9),
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size.fromHeight(48),
-                    ),
-                    child: _busy
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
-                            ),
-                          )
-                        : const Text('Sign in'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  InputDecoration _inputDecoration(String label, IconData icon) =>
-      InputDecoration(
-        labelText: label,
-        labelStyle: const TextStyle(color: Colors.white60),
-        prefixIcon: Icon(icon, color: Colors.white54),
-        filled: true,
-        fillColor: const Color(0xFF0F172A),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide.none,
-        ),
-      );
+  String get _accessDeniedMessage =>
+      'This Supabase account needs the admin role to open the admin panel.';
 
   Widget _buildError() => Center(
     child: Padding(

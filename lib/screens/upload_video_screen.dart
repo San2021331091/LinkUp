@@ -1,3 +1,5 @@
+import 'package:vibely/screens/video_editor_screen.dart';
+import 'package:vibely/services/video_editor_draft.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -19,6 +21,7 @@ class UploadVideoScreen extends StatefulWidget {
 
 class _UploadVideoScreenState extends State<UploadVideoScreen> {
   bool _loadingLives = true;
+  bool _liveListFailed = false;
   bool _startingLiveStream = false;
   List<Map<String, dynamic>> _liveStreams = [];
 
@@ -42,9 +45,51 @@ class _UploadVideoScreenState extends State<UploadVideoScreen> {
             .map((row) => Map<String, dynamic>.from(row as Map))
             .toList();
         _loadingLives = false;
+        _liveListFailed = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loadingLives = false);
+      if (mounted) {
+        setState(() {
+          _loadingLives = false;
+          _liveListFailed = true;
+        });
+      }
+    }
+  }
+
+  Future<void> _openDraft() async {
+    try {
+      final draft = await VideoEditorDraft.load();
+      if (!mounted) return;
+      if (draft == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No saved video editor draft.')),
+        );
+        return;
+      }
+      final result = await Navigator.of(context).push<VideoEditorResult>(
+        MaterialPageRoute(
+          builder: (_) =>
+              VideoEditorScreen(videoFile: draft.video, draft: draft),
+        ),
+      );
+      if (result == null || !mounted) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => UploadForm(
+            videoFile: result.file,
+            videoPath: result.file.path,
+            musicCredit: result.musicCredit,
+            ownsInput: true,
+          ),
+        ),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Could not open draft: $error')));
+      }
     }
   }
 
@@ -302,6 +347,14 @@ class _UploadVideoScreenState extends State<UploadVideoScreen> {
                       ),
                     ),
                     const SizedBox(width: 8),
+                    IconButton(
+                      tooltip: 'Open video draft',
+                      onPressed: _openDraft,
+                      icon: const Icon(
+                        Icons.drafts_outlined,
+                        color: Colors.white,
+                      ),
+                    ),
                     IconButton.filled(
                       tooltip: 'Start live stream',
                       onPressed: _startingLiveStream ? null : _startLiveStream,
@@ -382,6 +435,11 @@ class _UploadVideoScreenState extends State<UploadVideoScreen> {
                             ),
                           ),
                         ),
+                      )
+                    else if (_liveListFailed)
+                      TextButton(
+                        onPressed: _loadLiveStreams,
+                        child: const Text('Could not load live streams. Retry'),
                       )
                     else if (_liveStreams.isEmpty)
                       Text(

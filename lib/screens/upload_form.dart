@@ -12,17 +12,20 @@ import 'package:vibely/services/audius_music_service.dart';
 import 'package:vibely/services/video_audio_editor.dart';
 import 'package:vibely/screens/video_editor_screen.dart';
 import 'package:vibely/widgets/audius_track_picker_sheet.dart';
-import 'package:vibely/widgets/instertitial_widget.dart';
 import 'package:video_player/video_player.dart';
 
 class UploadForm extends StatefulWidget {
   final File videoFile;
   final String videoPath;
+  final String? musicCredit;
+  final bool ownsInput;
 
   const UploadForm({
     super.key,
     required this.videoFile,
     required this.videoPath,
+    this.musicCredit,
+    this.ownsInput = false,
   });
 
   @override
@@ -37,6 +40,8 @@ class _UploadFormState extends State<UploadForm> {
   AudiusTrack? _selectedTrack;
   File? _customAudioFile;
   late File _activeVideoFile;
+  final List<String> _editorMusicCredits = [];
+  late final Worker _progressWorker;
 
   final TextEditingController artistSongTextEditingControler =
       TextEditingController();
@@ -60,13 +65,13 @@ class _UploadFormState extends State<UploadForm> {
   void initState() {
     super.initState();
     _activeVideoFile = widget.videoFile;
-    InterstitialAdWidget.loadAd();
+    if (widget.musicCredit case final credit?) _editorMusicCredits.add(credit);
     initializeVideo();
 
     progressNotifier = ValueNotifier(0);
 
     /// Listen to upload progress
-    ever(uploadController.uploadProgress, (value) {
+    _progressWorker = ever(uploadController.uploadProgress, (value) {
       progressNotifier.value = value * 100;
     });
   }
@@ -78,7 +83,7 @@ class _UploadFormState extends State<UploadForm> {
       await controller.initialize();
       if (!mounted || !identical(playerController, controller)) return;
       await controller.setLooping(true);
-      await controller.setVolume(1);
+      await controller.setVolume(isMuted ? 0 : 1);
       await controller.play();
       if (mounted) setState(() => isVideoInitialized = true);
     } catch (error) {
@@ -92,21 +97,24 @@ class _UploadFormState extends State<UploadForm> {
     if (_isPreparingVideo || uploadController.isUploading.value) return;
     await playerController?.pause();
     if (!mounted) return;
-    final editedFile = await Navigator.of(context).push<File>(
-      MaterialPageRoute<File>(
+    final edit = await Navigator.of(context).push<VideoEditorResult>(
+      MaterialPageRoute<VideoEditorResult>(
         builder: (_) => VideoEditorScreen(videoFile: _activeVideoFile),
       ),
     );
-    if (editedFile == null || !mounted) {
+    if (edit == null || !mounted) {
       await playerController?.play();
       return;
     }
 
+    final editedFile = edit.file;
     final previousFile = _activeVideoFile;
     await playerController?.dispose();
     if (!mounted) return;
     setState(() {
       _activeVideoFile = editedFile;
+      if (!edit.keepsOriginalSound) _editorMusicCredits.clear();
+      if (edit.musicCredit case final credit?) _editorMusicCredits.add(credit);
       playerController = null;
       isVideoInitialized = false;
     });
@@ -139,6 +147,7 @@ class _UploadFormState extends State<UploadForm> {
   void dispose() {
     playerController?.dispose();
     unawaited(_deleteTemporaryInputs());
+    _progressWorker.dispose();
     progressNotifier.dispose();
     artistSongTextEditingControler.dispose();
     descriptionTextEditingControler.dispose();
@@ -146,9 +155,13 @@ class _UploadFormState extends State<UploadForm> {
   }
 
   Future<void> _deleteTemporaryInputs() async {
-    for (final file in [_activeVideoFile, _customAudioFile]) {
+    for (final file in {
+      _activeVideoFile,
+      _customAudioFile,
+      if (widget.ownsInput) widget.videoFile,
+    }) {
       if (file != null &&
-          file.path != widget.videoFile.path &&
+          (widget.ownsInput || file.path != widget.videoFile.path) &&
           await file.exists()) {
         try {
           await file.delete();
@@ -178,6 +191,9 @@ class _UploadFormState extends State<UploadForm> {
     File? editedVideo;
     try {
       var finalDescription = description;
+      for (final credit in _editorMusicCredits.toSet()) {
+        finalDescription += '\n\nMusic: $credit';
+      }
       final selectedTrack = _selectedTrack;
       final customAudio = _customAudioFile;
       if (selectedTrack != null || customAudio != null) {
@@ -200,15 +216,13 @@ class _UploadFormState extends State<UploadForm> {
 
       if (mounted) setState(() => _isPreparingVideo = false);
       if (!mounted) return;
-      final uploaded = await uploadController
-          .saveVideoInformationToSupabaseDatabase(
-            artistSongName: title,
-            descriptionTags: finalDescription,
-            videoFilePath: editedVideo?.path ?? _activeVideoFile.path,
-            context: context,
-          );
+      await uploadController.saveVideoInformationToSupabaseDatabase(
+        artistSongName: title,
+        descriptionTags: finalDescription,
+        videoFilePath: editedVideo?.path ?? _activeVideoFile.path,
+        context: context,
+      );
 
-      if (uploaded) InterstitialAdWidget.showAd();
     } catch (error) {
       Get.snackbar(
         "Video Editing Failed",

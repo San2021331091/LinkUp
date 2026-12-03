@@ -12,12 +12,19 @@ class VideoEditService {
     required int trimStartMs,
     required int trimEndMs,
     required double sourceAspectRatio,
+    required int maxExportHeight,
     double? cropAspectRatio,
     File? overlayFile,
     String? overlayType,
     double overlayX = 0.72,
     double overlayY = 0.72,
     double overlayScale = 0.26,
+    double speed = 1,
+    double originalVolume = 1,
+    double musicVolume = 1,
+    File? musicFile,
+    File? stickerFile,
+    List<double>? colorMatrix,
   }) async {
     if (!Platform.isAndroid) {
       throw UnsupportedError(
@@ -30,12 +37,19 @@ class VideoEditService {
       'trimStartMs': trimStartMs,
       'trimEndMs': trimEndMs,
       'sourceAspectRatio': sourceAspectRatio,
+      'maxExportHeight': maxExportHeight,
       'cropAspectRatio': cropAspectRatio,
       'overlayPath': overlayFile?.path,
       'overlayType': overlayType,
       'overlayX': overlayX,
       'overlayY': overlayY,
       'overlayScale': overlayScale,
+      'speed': speed,
+      'originalVolume': originalVolume,
+      'musicVolume': musicVolume,
+      'musicPath': musicFile?.path,
+      'stickerPath': stickerFile?.path,
+      'colorMatrix': colorMatrix,
     });
 
     if (outputPath == null || outputPath.isEmpty) {

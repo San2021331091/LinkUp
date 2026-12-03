@@ -5,6 +5,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
 import android.database.Cursor
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
+import androidx.media3.common.audio.SpeedProvider
+import androidx.media3.effect.RgbMatrix
+import androidx.media3.effect.SpeedChangeEffect
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -17,15 +27,18 @@ import androidx.media3.common.util.Size
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.Crop
 import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.Presentation
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import com.google.common.collect.ImmutableList
 import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterActivity
@@ -42,13 +55,42 @@ class MainActivity : FlutterActivity() {
     private var pendingVideoEditResult: MethodChannel.Result? = null
     private var pendingAudioPickerResult: MethodChannel.Result? = null
     private var activeTransformer: Transformer? = null
+    private lateinit var videoPickerChannel: MethodChannel
+    private var sharedVideoUri: Uri? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
-            VIDEO_PICKER_CHANNEL,
+            DEVICE_INFO_CHANNEL,
         ).setMethodCallHandler { call, result ->
+            if (call.method == "getDeviceInfo") {
+                result.success(
+                    mapOf(
+                        "brand" to Build.MANUFACTURER,
+                        "model" to Build.MODEL,
+                    ),
+                )
+            } else {
+                result.notImplemented()
+            }
+        }
+
+        videoPickerChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            VIDEO_PICKER_CHANNEL,
+        )
+        videoPickerChannel.setMethodCallHandler { call, result ->
+            if (call.method == "takeSharedVideo") {
+                val uri = sharedVideoUri
+                sharedVideoUri = null
+                if (uri == null) {
+                    result.success(null)
+                } else {
+                    Thread { copyPickedMedia(uri, result, "shared_video", "video.mp4") }.start()
+                }
+                return@setMethodCallHandler
+            }
             if (call.method != "pickVideoFromStorage") {
                 result.notImplemented()
                 return@setMethodCallHandler
@@ -85,6 +127,26 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receiveSharedVideo(intent)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun receiveSharedVideo(intent: Intent) {
+        if (intent.action != Intent.ACTION_SEND || intent.type?.startsWith("video/") != true) return
+        val uri = if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+        }
+        if (uri?.scheme != "content") return
+        sharedVideoUri = uri
+        if (::videoPickerChannel.isInitialized) {
+            videoPickerChannel.invokeMethod("sharedVideoAvailable", null)
+        }
+    }
+
     private fun pickAudioFromDevice(result: MethodChannel.Result) {
         if (pendingAudioPickerResult != null) {
             result.error("picker_busy", "An audio picker is already open.", null)
@@ -116,6 +178,13 @@ class MainActivity : FlutterActivity() {
         val endMs = call.argument<Number>("trimEndMs")?.toLong() ?: 0L
         val sourceAspect = call.argument<Number>("sourceAspectRatio")?.toFloat() ?: 0f
         val cropAspect = call.argument<Number>("cropAspectRatio")?.toFloat()
+        val maxExportHeight = call.argument<Number>("maxExportHeight")?.toInt() ?: 720
+        val speed = (call.argument<Number>("speed")?.toFloat() ?: 1f).coerceIn(0.5f, 2f)
+        val originalVolume = (call.argument<Number>("originalVolume")?.toFloat() ?: 1f).coerceIn(0f, 1f)
+        val musicVolume = (call.argument<Number>("musicVolume")?.toFloat() ?: 1f).coerceIn(0f, 1f)
+        val musicFile = call.argument<String>("musicPath")?.let(::File)
+        val stickerPath = call.argument<String>("stickerPath")
+        val colorMatrix = call.argument<List<Number>>("colorMatrix")
         val overlayPath = call.argument<String>("overlayPath")
         val overlayType = call.argument<String>("overlayType")
         val overlayX = (call.argument<Number>("overlayX")?.toFloat() ?: 0.72f)
@@ -152,6 +221,21 @@ class MainActivity : FlutterActivity() {
                 .build()
 
             val videoEffects = mutableListOf<androidx.media3.common.Effect>()
+            val audioEffects = volumeEffects(originalVolume).toMutableList()
+            if (speed != 1f) {
+                val speedProvider = object : SpeedProvider {
+                    override fun getSpeed(timeUs: Long): Float = speed
+                    override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+                }
+                val hasAudio = originalVolume > 0f && hasAudioTrack(videoFile)
+                if (hasAudio) {
+                    val pair = Effects.createExperimentalSpeedChangingEffect(speedProvider)
+                    audioEffects += pair.first
+                    videoEffects += pair.second
+                } else {
+                    videoEffects += SpeedChangeEffect(speedProvider)
+                }
+            }
             if (cropAspect != null && sourceAspect > 0f && cropAspect > 0f) {
                 if (sourceAspect > cropAspect) {
                     val halfWidth = (cropAspect / sourceAspect).coerceIn(0.05f, 1f)
@@ -160,6 +244,19 @@ class MainActivity : FlutterActivity() {
                     val halfHeight = (sourceAspect / cropAspect).coerceIn(0.05f, 1f)
                     videoEffects += Crop(-1f, 1f, -halfHeight, halfHeight)
                 }
+            }
+
+            if (colorMatrix?.size == 20) {
+                val matrix = FloatArray(16) { index ->
+                    val col = index / 4
+                    val row = index % 4
+                    if (col == 3 && row < 3) {
+                        colorMatrix[row * 5 + 4].toFloat() / 255f
+                    } else {
+                        colorMatrix[row * 5 + col].toFloat()
+                    }
+                }
+                videoEffects += RgbMatrix { _, _ -> matrix }
             }
 
             val overlaySettings = StaticOverlaySettings.Builder()
@@ -177,27 +274,30 @@ class MainActivity : FlutterActivity() {
             }
 
             val sourceEditedItem = EditedMediaItem.Builder(sourceItem)
-                .setEffects(Effects(emptyList(), videoEffects))
+                .setRemoveAudio(originalVolume == 0f)
+                .setEffects(Effects(audioEffects, videoEffects))
                 .build()
-            val sourceSequence = EditedMediaItemSequence.withAudioAndVideoFrom(
-                listOf(sourceEditedItem),
-            )
+            val sourceSequence = if (originalVolume == 0f) {
+                EditedMediaItemSequence.withVideoFrom(listOf(sourceEditedItem))
+            } else {
+                EditedMediaItemSequence.withAudioAndVideoFrom(listOf(sourceEditedItem))
+            }
 
-            val composition = if (overlayFile != null && overlayType == "video") {
-                val overlayItem = EditedMediaItem.Builder(
-                    MediaItem.Builder()
-                        .setUri(Uri.fromFile(overlayFile))
-                        .setClippingConfiguration(
-                            MediaItem.ClippingConfiguration.Builder()
-                                .setStartPositionMs(0)
-                                .setEndPositionMs(endMs - startMs)
-                                .build(),
-                        )
-                        .build(),
-                ).setRemoveAudio(true).build()
-                val overlaySequence = EditedMediaItemSequence.withVideoFrom(
-                    listOf(overlayItem),
-                ).buildUpon().setIsLooping(true).build()
+            val sequences = mutableListOf(sourceSequence)
+            if (musicFile != null && musicVolume > 0f) {
+                check(musicFile.isFile) { "The selected music file is missing." }
+                val musicItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(musicFile)))
+                    .setRemoveVideo(true)
+                    .setEffects(Effects(volumeEffects(musicVolume), emptyList()))
+                    .build()
+                sequences += EditedMediaItemSequence.withAudioFrom(listOf(musicItem))
+                    .buildUpon().setIsLooping(true).build()
+            }
+            val compositionBuilder = if (overlayFile != null && overlayType == "video") {
+                val overlayItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(overlayFile)))
+                    .setRemoveAudio(true).build()
+                val overlaySequence = EditedMediaItemSequence.withVideoFrom(listOf(overlayItem))
+                    .buildUpon().setIsLooping(true).build()
                 val compositorSettings = object : VideoCompositorSettings {
                     override fun getOutputSize(inputSizes: MutableList<Size>): Size =
                         inputSizes.first()
@@ -208,24 +308,62 @@ class MainActivity : FlutterActivity() {
                     ): OverlaySettings = if (inputId == 0) {
                         StaticOverlaySettings.Builder().build()
                     } else {
-                        StaticOverlaySettings.Builder()
-                            .setScale(overlayScale, overlayScale)
-                            .setOverlayFrameAnchor(0f, 0f)
-                            .setBackgroundFrameAnchor(
-                                overlayX * 2f - 1f,
-                                1f - overlayY * 2f,
-                            )
-                            .build()
+                        overlaySettings
                     }
                 }
-                Composition.Builder(sourceSequence, overlaySequence)
+                Composition.Builder(listOf(sourceSequence, overlaySequence) + sequences.drop(1))
                     .setVideoCompositorSettings(compositorSettings)
-                    .build()
             } else {
-                Composition.Builder(sourceSequence).build()
+                Composition.Builder(sequences)
             }
+            val outputEffects = mutableListOf<androidx.media3.common.Effect>()
+            if (stickerPath != null) {
+                val bitmap = checkNotNull(BitmapFactory.decodeFile(stickerPath))
+                val stickerOverlay = object : BitmapOverlay() {
+                    private var scaleX = 1f
+                    private var scaleY = 1f
+
+                    override fun configure(videoSize: Size) {
+                        scaleX = videoSize.width.toFloat() / bitmap.width
+                        scaleY = videoSize.height.toFloat() / bitmap.height
+                    }
+
+                    override fun getBitmap(presentationTimeUs: Long): Bitmap = bitmap
+
+                    override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
+                        StaticOverlaySettings.Builder().setScale(scaleX, scaleY).build()
+                }
+                outputEffects += OverlayEffect(ImmutableList.of<TextureOverlay>(stickerOverlay))
+            }
+            val encodedHeight = MediaMetadataRetriever().let { retriever ->
+                try {
+                    retriever.setDataSource(videoFile.absolutePath)
+                    val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                        ?.toIntOrNull() ?: 0
+                    val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                        ?.toIntOrNull() ?: 0
+                    val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                        ?.toIntOrNull() ?: 0
+                    val uprightHeight = if (rotation % 180 != 0) width else height
+                    if (cropAspect != null && sourceAspect in 0f..cropAspect) {
+                        (uprightHeight * sourceAspect / cropAspect).toInt()
+                    } else {
+                        uprightHeight
+                    }
+                } finally {
+                    retriever.release()
+                }
+            }
+            if (encodedHeight > maxExportHeight) {
+                outputEffects += Presentation.createForHeight(maxExportHeight)
+            }
+            val composition = compositionBuilder.setEffects(Effects(emptyList(), outputEffects)).build()
+            val encoderFactory = DefaultEncoderFactory.Builder(this)
+                .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(2_500_000).build())
+                .build()
 
             activeTransformer = Transformer.Builder(this)
+                .setEncoderFactory(encoderFactory)
                 .setAudioMimeType(MimeTypes.AUDIO_AAC)
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
                 .addListener(object : Transformer.Listener {
@@ -267,6 +405,30 @@ class MainActivity : FlutterActivity() {
             outputFile.delete()
             result.error("video_edit_failed", "Could not start video editing.", error.message)
         }
+    }
+
+    private fun hasAudioTrack(file: File): Boolean {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            return retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
+        } finally {
+            retriever.release()
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun volumeEffects(volume: Float): List<AudioProcessor> {
+        if (volume == 1f) return emptyList()
+        val processor = ChannelMixingAudioProcessor()
+        for (channels in 1..8) {
+            val coefficients = FloatArray(channels * channels)
+            for (channel in 0 until channels) {
+                coefficients[channel * channels + channel] = volume
+            }
+            processor.putChannelMixingMatrix(ChannelMixingMatrix(channels, channels, coefficients))
+        }
+        return listOf(processor)
     }
 
     @OptIn(UnstableApi::class)
@@ -363,6 +525,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) receiveSharedVideo(intent)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 "new_reels",
@@ -465,6 +628,7 @@ class MainActivity : FlutterActivity() {
     private companion object {
         const val PICK_VIDEO_REQUEST = 4117
         const val PICK_AUDIO_REQUEST = 4118
+        const val DEVICE_INFO_CHANNEL = "linkup/device_info"
         const val VIDEO_PICKER_CHANNEL = "linkup/device_video_picker"
         const val VIDEO_AUDIO_EDITOR_CHANNEL = "linkup/video_audio_editor"
     }

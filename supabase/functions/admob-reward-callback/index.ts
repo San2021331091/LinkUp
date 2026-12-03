@@ -159,10 +159,9 @@ Deno.serve(async (request) => {
     const admin = createClient(supabaseUrl, serviceRoleKey, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
-    const { error } = await admin.rpc('credit_ad_reward', {
+    const { error } = await admin.rpc('record_verified_rewarded_ad', {
       p_user_id: userId,
       p_transaction_id: transactionId,
-      p_amount: 1,
     });
     if (error) throw error;
 

@@ -1,3 +1,4 @@
+import 'package:supabase_flutter/supabase_flutter.dart' show FunctionException;
 import 'dart:async';
 
 import 'package:dio/dio.dart';
@@ -10,6 +11,26 @@ import 'package:vibely/authentication/supabase_auth.dart';
 const _liveBackground = Color(0xFF001527);
 const _liveAccent = Color(0xFFFF3E67);
 
+Future<void> _waitForIceGathering(RTCPeerConnection peer) async {
+  if (peer.iceGatheringState ==
+      RTCIceGatheringState.RTCIceGatheringStateComplete) {
+    return;
+  }
+  final complete = Completer<void>();
+  peer.onIceGatheringState = (state) {
+    if (state == RTCIceGatheringState.RTCIceGatheringStateComplete &&
+        !complete.isCompleted) {
+      complete.complete();
+    }
+  };
+  if (peer.iceGatheringState ==
+      RTCIceGatheringState.RTCIceGatheringStateComplete) {
+    return;
+  }
+  await complete.future.timeout(const Duration(seconds: 6), onTimeout: () {});
+  peer.onIceGatheringState = null;
+}
+
 class LiveStreamHostScreen extends StatefulWidget {
   const LiveStreamHostScreen({super.key, required this.title});
 
@@ -21,7 +42,12 @@ class LiveStreamHostScreen extends StatefulWidget {
 
 class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
   final RTCVideoRenderer _cameraRenderer = RTCVideoRenderer();
-  final Dio _http = Dio();
+  final Dio _http = Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 12),
+      receiveTimeout: const Duration(seconds: 18),
+    ),
+  );
   late final Future<void> _rendererInitialization;
   RTCPeerConnection? _peer;
   MediaStream? _cameraStream;
@@ -86,24 +112,20 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
       final connected = Completer<void>();
       peer.onConnectionState = (state) {
         if (!mounted || _ending) return;
-        setState(() {
-          if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
-            _isLive = true;
-            _busy = false;
-          } else if (state ==
-              RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-            _error = 'Connection to the live service failed.';
-          }
-        });
         if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected &&
             !connected.isCompleted) {
           connected.complete();
         } else if (state ==
-                RTCPeerConnectionState.RTCPeerConnectionStateFailed &&
-            !connected.isCompleted) {
-          connected.completeError(
-            StateError('Could not connect to the live service.'),
-          );
+            RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
+          if (!connected.isCompleted) {
+            connected.complete();
+          } else if (_isLive) {
+            _cleanupPublisher(endOnServer: true);
+            setState(() {
+              _isLive = false;
+              _error = 'Connection to the live service was lost.';
+            });
+          }
         }
       };
       for (final track in cameraStream.getTracks()) {
@@ -166,7 +188,17 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
         await _cleanupPublisher(endOnServer: true);
         return;
       }
-      await connected.future.timeout(const Duration(seconds: 20));
+      await connected.future.timeout(
+        const Duration(seconds: 20),
+        onTimeout: () => throw StateError(
+          'The live connection timed out. Check your network and retry.',
+        ),
+      );
+      if (!mounted || _ending) return;
+      if (peer.connectionState !=
+          RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        throw StateError('Could not connect to the live service.');
+      }
 
       await SupabaseAuth.supabase.functions.invoke(
         'activate-live-stream',
@@ -188,26 +220,26 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
     }
   }
 
-  Future<void> _waitForIceGathering(RTCPeerConnection peer) async {
-    if (peer.iceGatheringState ==
-        RTCIceGatheringState.RTCIceGatheringStateComplete) {
-      return;
-    }
-    final complete = Completer<void>();
-    peer.onIceGatheringState = (state) {
-      if (state == RTCIceGatheringState.RTCIceGatheringStateComplete &&
-          !complete.isCompleted) {
-        complete.complete();
-      }
-    };
-    if (peer.iceGatheringState ==
-        RTCIceGatheringState.RTCIceGatheringStateComplete) {
-      return;
-    }
-    await complete.future.timeout(const Duration(seconds: 15));
-  }
-
   String _friendlyLiveError(Object error) {
+    if (error is FunctionException) {
+      final details = error.details;
+      if (details is Map && details['error'] is String) {
+        final summary = details['error'] as String;
+        final providerDetails = details['details'];
+        if (providerDetails is List) {
+          final messages = providerDetails
+              .whereType<String>()
+              .where((message) => message.trim().isNotEmpty)
+              .join('\n');
+          if (messages.isNotEmpty) return '$summary\n$messages';
+        }
+        return summary;
+      }
+      return 'The live service returned an error (${error.status}).';
+    }
+    if (error is DioException) {
+      return 'Could not reach the live video provider. Check your connection and retry.';
+    }
     final message = error.toString();
     if (message.contains('Permission') || message.contains('permission')) {
       return 'Allow camera and microphone access to start a live stream.';
@@ -472,7 +504,12 @@ class LiveStreamViewerScreen extends StatefulWidget {
 
 class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
   final RTCVideoRenderer _viewerRenderer = RTCVideoRenderer();
-  final Dio _http = Dio();
+  final Dio _http = Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 12),
+      receiveTimeout: const Duration(seconds: 18),
+    ),
+  );
   late final Future<void> _rendererInitialization;
   RTCPeerConnection? _peer;
   String? _watchResourceUrl;
@@ -489,6 +526,7 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
   Future<void> _startWatching() async {
     try {
       await _rendererInitialization;
+      if (!mounted) return;
       final playbackUrl = widget.stream['playback_url'] as String?;
       if (playbackUrl == null || !playbackUrl.startsWith('https://')) {
         throw StateError('This live stream is unavailable.');
@@ -499,6 +537,11 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
           {'urls': 'stun:stun.l.google.com:19302'},
         ],
       });
+      if (!mounted) {
+        await peer.close();
+        await peer.dispose();
+        return;
+      }
       _peer = peer;
       peer.onTrack = (event) {
         if (event.streams.isNotEmpty) {
@@ -514,7 +557,7 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
         init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
       );
       final offer = await peer.createOffer();
-      final iceComplete = _waitForViewerIce(peer);
+      final iceComplete = _waitForIceGathering(peer);
       await peer.setLocalDescription(offer);
       await iceComplete;
       final localDescription = await peer.getLocalDescription();
@@ -545,9 +588,37 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
           playbackUrl,
         ).resolve(resourceLocation).toString();
       }
+      if (!mounted) {
+        await _cleanupViewer();
+        return;
+      }
       await peer.setRemoteDescription(
         RTCSessionDescription(answerSdp, 'answer'),
       );
+      final connected = Completer<bool>();
+      peer.onConnectionState = (state) {
+        if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+          if (!connected.isCompleted) connected.complete(true);
+        } else if (state ==
+            RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
+          if (!connected.isCompleted) {
+            connected.complete(false);
+          } else if (mounted) {
+            setState(() => _error = 'The live connection was lost.');
+          }
+        }
+      };
+      if (peer.connectionState ==
+              RTCPeerConnectionState.RTCPeerConnectionStateConnected &&
+          !connected.isCompleted) {
+        connected.complete(true);
+      }
+      if (!await connected.future.timeout(
+        const Duration(seconds: 20),
+        onTimeout: () => false,
+      )) {
+        throw StateError('Could not connect to this live stream. Try again.');
+      }
       if (mounted) setState(() => _loading = false);
     } catch (error) {
       await _cleanupViewer();
@@ -557,25 +628,6 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
         _loading = false;
       });
     }
-  }
-
-  Future<void> _waitForViewerIce(RTCPeerConnection peer) async {
-    if (peer.iceGatheringState ==
-        RTCIceGatheringState.RTCIceGatheringStateComplete) {
-      return;
-    }
-    final complete = Completer<void>();
-    peer.onIceGatheringState = (state) {
-      if (state == RTCIceGatheringState.RTCIceGatheringStateComplete &&
-          !complete.isCompleted) {
-        complete.complete();
-      }
-    };
-    if (peer.iceGatheringState ==
-        RTCIceGatheringState.RTCIceGatheringStateComplete) {
-      return;
-    }
-    await complete.future.timeout(const Duration(seconds: 15));
   }
 
   Future<void> _cleanupViewer() async {

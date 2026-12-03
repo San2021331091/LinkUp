@@ -12,7 +12,8 @@ class SearchControllerX extends GetxController {
 
   /// search users
   Future<void> searchUsers(String query) async {
-    if (query.isEmpty) {
+    final normalizedQuery = query.trim();
+    if (normalizedQuery.isEmpty) {
       users.clear();
       return;
     }
@@ -23,14 +24,28 @@ class SearchControllerX extends GetxController {
     try {
       isLoading.value = true;
 
+      final compactCode = normalizedQuery.replaceAll('-', '');
+      final isReferralCode = RegExp(r'^\d{5}$').hasMatch(compactCode);
+      if (isReferralCode) {
+        final referralResponse = await supabase
+            .from('users')
+            .select()
+            .eq('referral_code', compactCode)
+            .limit(20);
+        final referralResults = (referralResponse as List)
+            .map((e) => User.fromMap(e))
+            .toList();
+        users.assignAll(referralResults);
+        return;
+      }
+
       final response = await supabase
           .from('users')
           .select()
-          .ilike('name', '%$query%')
+          .ilike('name', '%$normalizedQuery%')
           .limit(20);
 
-      final results =
-          (response as List).map((e) => User.fromMap(e)).toList();
+      final results = (response as List).map((e) => User.fromMap(e)).toList();
 
       users.assignAll(results);
     } catch (e) {

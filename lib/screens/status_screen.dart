@@ -8,6 +8,7 @@ import 'package:vibely/controller/status_controller.dart';
 import 'package:vibely/models/status.dart';
 import 'package:vibely/screens/profile_screen.dart';
 import 'package:vibely/services/linkup_ai_service.dart';
+import 'package:vibely/widgets/banner_widget.dart';
 import 'package:vibely/widgets/profile_icon.dart';
 
 class StatusScreen extends StatelessWidget {
@@ -32,6 +33,7 @@ class StatusScreen extends StatelessWidget {
           ),
         ),
       ),
+      bottomNavigationBar: const BannerAdWidget(),
       body: Obx(() {
         if (controller.isLoading.value && controller.statuses.isEmpty) {
           return const Center(child: CircularProgressIndicator());

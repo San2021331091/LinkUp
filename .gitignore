@@ -126,7 +126,7 @@ profile-redirect.html
 **.jar
 supabase/config.toml
 
-# Keep the LinkUp Supabase functions and wallet migration in source control.
+# Keep the LinkUp Supabase functions and deployment changes in source control.
 !supabase/functions/
 supabase/functions/*
 !supabase/functions/publish-video/
@@ -145,3 +145,9 @@ supabase/functions/*
 !supabase/functions/end-live-stream/index.ts
 supabase/migrations/*
 
+
+!supabase/config.toml
+!supabase/migrations/
+!supabase/migrations/*.sql
+!supabase/functions/generate-linkup-image/
+!supabase/functions/generate-linkup-image/index.ts

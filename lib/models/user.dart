@@ -1,5 +1,13 @@
 class User {
-  final String? name, uid, image, email, youtube, facebook, twitter, instagram;
+  final String? name,
+      uid,
+      referralCode,
+      image,
+      email,
+      youtube,
+      facebook,
+      twitter,
+      instagram;
   // ignore: non_constant_identifier_names
   final int? followers_count;
   final List<String>? following;
@@ -7,6 +15,7 @@ class User {
   User({
     this.name,
     this.uid,
+    this.referralCode,
     this.image,
     this.email,
     this.youtube,
@@ -23,6 +32,7 @@ class User {
     return User(
       name: data["name"] as String?,
       uid: data["uid"] as String?,
+      referralCode: data["referral_code"] as String?,
       image: data["image"] as String?,
       email: data["email"] as String?,
       youtube: data["youtube"] as String?,
@@ -38,15 +48,16 @@ class User {
 
   // Convert User object to JSON
   Map<String, dynamic> toJson() => {
-        "name": name,
-        "uid": uid,
-        "image": image,
-        "email": email,
-        "youtube": youtube,
-        "facebook": facebook,
-        "twitter": twitter,
-        "instagram": instagram,
-        "followers_count": followers_count,
-        "following": following,
-      };
+    "name": name,
+    "uid": uid,
+    "referral_code": referralCode,
+    "image": image,
+    "email": email,
+    "youtube": youtube,
+    "facebook": facebook,
+    "twitter": twitter,
+    "instagram": instagram,
+    "followers_count": followers_count,
+    "following": following,
+  };
 }

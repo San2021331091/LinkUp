@@ -1,0 +1,30 @@
+project_id = "linkup"
+
+[auth]
+# Keep the existing hosted Site URL (Netlify) as the default. This explicit
+# allowlist entry lets mobile OAuth return to the installed Android app.
+additional_redirect_urls = ["linkup://auth-callback/"]
+
+# These functions verify the user token with Supabase Auth before privileged work.
+# This also supports projects using asymmetric JWT signing keys.
+[functions.sign-cloudinary-upload]
+verify_jwt = false
+
+[functions.publish-video]
+verify_jwt = false
+
+[functions.create-live-stream]
+verify_jwt = false
+
+[functions.activate-live-stream]
+verify_jwt = false
+
+[functions.end-live-stream]
+verify_jwt = false
+
+[functions.generate-linkup-image]
+verify_jwt = false
+
+# AdMob calls this endpoint with its signed server-side verification payload.
+[functions.admob-reward-callback]
+verify_jwt = false
