@@ -55,7 +55,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="https"
-                    android:host="your app domain"
+                    android:host="my new linkup app"
                     android:pathPrefix="/" />
             </intent-filter>
             <intent-filter>

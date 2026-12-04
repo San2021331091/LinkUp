@@ -56,36 +56,20 @@ Main packages used in the project:
 
 ## 📷 Screenshots
 
-<table>
-  <tr>
-    <td><img src="screenshots/1.png" width="200" alt="1"></td>
-    <td><img src="screenshots/2.png" width="200" alt="2"></td>
-    <td><img src="screenshots/3.png" width="200" alt="3"></td>
-  </tr>
-  <tr>
-    <td><img src="screenshots/4.png" width="200" alt="4"></td>
-    <td><img src="screenshots/5.png" width="200" alt="5"></td>
-    <td><img src="screenshots/6.png" width="200" alt="6"></td>
-  </tr>
-  <tr>
-    <td><img src="screenshots/7.png" width="200" alt="7"></td>
-    <td><img src="screenshots/8.png" width="200" alt="8"></td>
-    <td><img src="screenshots/9.png" width="200" alt="9"></td>
-  </tr>
- <tr>
-    <td><img src="screenshots/10.png" width="200" alt="10"></td>
-    <td><img src="screenshots/11.png" width="200" alt="11"></td>
-    <td><img src="screenshots/12.png" width="200" alt="12"></td>
-  </tr>
-   <tr>
-    <td><img src="screenshots/13.png" width="200" alt="13"></td>
-    <td><img src="screenshots/14.png" width="200" alt="14"></td>
-    <td><img src="screenshots/15.png" width="200" alt="15"></td>
-  </tr>
-  <tr>
-    <td><img src="screenshots/16.png" width="200" alt="16"></td>
-  </tr>
-</table>
+| Screenshot | Screen | What it shows |
+| --- | --- | --- |
+| <img src="screenshots/Screenshot%202026-12-04%20232926.png" width="160" alt="LinkUp app icon splash screen"> | Launch splash | The LinkUp app icon while the app starts. |
+| <img src="screenshots/Screenshot%202026-12-04%20233013.png" width="160" alt="LinkUp branded loading screen"> | Welcome screen | LinkUp branding and the “Create · Watch · Earn” tagline. |
+| <img src="screenshots/Screenshot%202026-12-04%20233031.png" width="160" alt="Sign in screen"> | Sign in | Email and password sign-in, password recovery, and Google or Facebook options. |
+| <img src="screenshots/Screenshot%202026-12-04%20233139.png" width="160" alt="Create account screen"> | Create account | New account registration with profile photo selection and policy links. |
+| <img src="screenshots/Screenshot%202026-12-04%20233313.png" width="160" alt="For You video feed"> | For You feed | Browse short videos, follow creators, and like, comment, share, or save posts. |
+| <img src="screenshots/Screenshot%202026-12-04%20233346.png" width="160" alt="Status feed"> | Status feed | View friends’ text and image updates. |
+| <img src="screenshots/Screenshot%202026-12-04%20233406.png" width="160" alt="Discover creator search"> | Discover | Search for and find creators in the community. |
+| <img src="screenshots/Screenshot%202026-12-04%20233426.png" width="160" alt="Video sharing and live streaming screen"> | Share a video | Start a live stream or select, record, and upload a video. |
+| <img src="screenshots/Screenshot%202026-12-04%20233445.png" width="160" alt="Following feed empty state"> | Following feed | A helpful empty state with shortcuts to discover videos and creators. |
+| <img src="screenshots/Screenshot%202026-12-04%20233501.png" width="160" alt="Downloads screen empty state"> | Downloads | Saved videos for offline viewing, with guidance when none are saved yet. |
+| <img src="screenshots/Screenshot%202026-12-04%20233533.png" width="160" alt="Creator profile and invite screen"> | Creator profile | View creator stats, share an invite, and access wallet and account tools. |
+| <img src="screenshots/Screenshot%202026-12-04%20233547.png" width="160" alt="About LinkUp screen"> | About LinkUp | App information, version, Terms of Service, and Privacy Policy. |
 
 ---
 
