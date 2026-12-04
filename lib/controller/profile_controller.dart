@@ -17,6 +17,8 @@ class ProfileController extends GetxController {
   final followers = 0.obs;
   final likes = 0.obs;
   final videos = <Video>[].obs;
+  final activeLive = <Map<String, dynamic>>[].obs;
+  final liveHistory = <Map<String, dynamic>>[].obs;
   final _deletedVideoIds = <String>{};
 
   final _authenticationController = Get.put(AuthenticationController());
@@ -31,7 +33,12 @@ class ProfileController extends GetxController {
   Future<void> fetchProfileData() async {
     isLoading.value = true;
 
-    await Future.wait([fetchUser(), fetchVideos()]);
+    await Future.wait([
+      fetchUser(),
+      fetchVideos(),
+      fetchActiveLive(),
+      fetchLiveHistory(),
+    ]);
 
     calculateLikes();
     calculateFollowers();
@@ -71,6 +78,65 @@ class ProfileController extends GetxController {
     } catch (e) {
       debugPrint("fetchVideos error: $e");
       videos.clear();
+    }
+  }
+
+  /// Ended live sessions are saved as profile history, without a replay file.
+  Future<void> fetchLiveHistory() async {
+    try {
+      final data = await SupabaseAuth.supabase
+          .from('live_streams')
+          .select('id, title, created_at')
+          .eq('creator_id', userId)
+          .eq('status', 'ended')
+          .order('created_at', ascending: false)
+          .limit(50);
+
+      liveHistory.assignAll(
+        (data as List).map((row) => Map<String, dynamic>.from(row as Map)),
+      );
+    } catch (error) {
+      debugPrint('fetchLiveHistory error: $error');
+      liveHistory.clear();
+    }
+  }
+
+  Future<void> deleteOwnLiveHistory(String sessionId) async {
+    final signedInUserId = SupabaseAuth.currentUserId;
+    if (signedInUserId.isEmpty || signedInUserId != userId) {
+      throw StateError('You can only delete live history from your own profile.');
+    }
+
+    final deletedRows = await SupabaseAuth.supabase
+        .from('live_streams')
+        .delete()
+        .eq('id', sessionId)
+        .eq('creator_id', signedInUserId)
+        .eq('status', 'ended')
+        .select('id');
+
+    if (deletedRows.isEmpty) {
+      throw StateError('This ended live session could not be deleted.');
+    }
+    liveHistory.removeWhere((session) => session['id']?.toString() == sessionId);
+  }
+
+  Future<void> fetchActiveLive() async {
+    try {
+      final data = await SupabaseAuth.supabase
+          .from('live_streams')
+          .select('id, title, creator_id, created_at, join_code')
+          .eq('creator_id', userId)
+          .eq('status', 'live')
+          .order('created_at', ascending: false)
+          .limit(1);
+
+      activeLive.assignAll(
+        (data as List).map((row) => Map<String, dynamic>.from(row as Map)),
+      );
+    } catch (error) {
+      debugPrint('fetchActiveLive error: $error');
+      activeLive.clear();
     }
   }
 

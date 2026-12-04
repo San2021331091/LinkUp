@@ -25,6 +25,14 @@ verify_jwt = false
 [functions.generate-linkup-image]
 verify_jwt = false
 
+# Both functions validate the caller with Supabase Auth inside the handler.
+# Disable gateway JWT parsing so asymmetric signing keys work consistently.
+[functions.linkup-ai]
+verify_jwt = false
+
+[functions.generate-linkup-video]
+verify_jwt = false
+
 # AdMob calls this endpoint with its signed server-side verification payload.
 [functions.admob-reward-callback]
 verify_jwt = false

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:background_downloader/background_downloader.dart';
 import 'package:get/get.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:app_links/app_links.dart';
@@ -11,6 +12,7 @@ import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/app.dart';
 import 'package:vibely/services/linkup_deep_link_service.dart';
 import 'package:vibely/services/notification_service.dart';
+import 'package:vibely/services/unity_ads_service.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:vibely/screens/reset_password_screen.dart';
 import 'package:vibely/widgets/instertitial_widget.dart';
@@ -23,6 +25,21 @@ bool _pendingOAuthSignIn = false;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  FileDownloader().configureNotification(
+    running: const TaskNotification(
+      'Uploading video',
+      'LinkUp is uploading your video ({progress})',
+    ),
+    complete: const TaskNotification(
+      'Video transfer complete',
+      'Return to LinkUp to finish publishing your video.',
+    ),
+    error: const TaskNotification(
+      'Video upload failed',
+      'Open LinkUp to try uploading again.',
+    ),
+    progressBar: true,
+  );
   Get.put(AuthenticationController());
 
   try {
@@ -120,6 +137,8 @@ Future<void> main() async {
 }
 
 Future<void> _initializeAds() async {
+  unawaited(UnityAdsService.instance.initialize());
+
   try {
     await MobileAds.instance.initialize();
     InterstitialAdWidget.loadAd();

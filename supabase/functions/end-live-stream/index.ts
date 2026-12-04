@@ -77,7 +77,15 @@ Deno.serve(async (request) => {
       return jsonResponse({ error: 'Live stream was not found' }, 404);
     }
 
-    if (stream.status !== 'ended') {
+    if (stream.status === 'starting') {
+      const { error: deleteError } = await admin
+        .from('live_streams')
+        .delete()
+        .eq('id', id)
+        .eq('creator_id', user.id)
+        .eq('status', 'starting');
+      if (deleteError) throw deleteError;
+    } else if (stream.status === 'live') {
       const { error: updateError } = await admin
         .from('live_streams')
         .update({ status: 'ended', ended_at: new Date().toISOString() })

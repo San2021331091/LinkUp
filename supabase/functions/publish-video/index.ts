@@ -71,6 +71,9 @@ Deno.serve(async (request) => {
     const title = typeof body?.artist_song_name === 'string'
       ? body.artist_song_name.trim()
       : '';
+    const audioTrackName = typeof body?.audio_track_name === 'string'
+      ? body.audio_track_name.trim()
+      : '';
     const description = typeof body?.description_tags === 'string'
       ? body.description_tags.trim()
       : '';
@@ -79,6 +82,7 @@ Deno.serve(async (request) => {
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
         .test(videoId) ||
       title.length === 0 || title.length > 160 ||
+      audioTrackName.length > 240 ||
       description.length === 0 || description.length > 5000 ||
       !isHttpsUrl(body?.video_url) || !isHttpsUrl(body?.thumbnail_url)
     ) {
@@ -108,6 +112,7 @@ Deno.serve(async (request) => {
         id: videoId,
         user_id: user.id,
         artist_song_name: title,
+        audio_track_name: audioTrackName || null,
         description_tags: description,
         video_url: body.video_url,
         thumbnail_url: body.thumbnail_url,

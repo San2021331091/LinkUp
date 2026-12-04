@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/websocket/v2"
@@ -24,16 +25,23 @@ type signal struct {
 	SDP        string          `json:"sdp,omitempty"`
 	Error      string          `json:"error,omitempty"`
 	ICEServers json.RawMessage `json:"ice_servers,omitempty"`
+	ChatKind   string          `json:"kind,omitempty"`
+	Text       string          `json:"text,omitempty"`
+	Sticker    string          `json:"sticker,omitempty"`
+	SenderID   string          `json:"sender_id,omitempty"`
+	SenderRole string          `json:"sender_role,omitempty"`
+	SentAt     string          `json:"sent_at,omitempty"`
 }
 
 type client struct {
-	conn  *websocket.Conn
-	role  string
-	uid   string
-	room  string
-	id    string
-	lease string
-	mu    sync.Mutex
+	conn       *websocket.Conn
+	role       string
+	uid        string
+	room       string
+	id         string
+	lease      string
+	mu         sync.Mutex
+	lastChatAt time.Time
 }
 
 func (c *client) send(message signal) error {
@@ -224,7 +232,11 @@ func (s *signalServer) handleSocket(conn *websocket.Conn) {
 			return
 		}
 		if err := s.relay(c, message); err != nil {
-			_ = c.send(signal{Type: "error", Error: err.Error()})
+			messageType := "error"
+			if message.Type == "chat" {
+				messageType = "chat_error"
+			}
+			_ = c.send(signal{Type: messageType, Error: err.Error()})
 		}
 	}
 }
@@ -357,6 +369,32 @@ func (s *signalServer) relay(sender *client, message signal) error {
 		event.Type = "signal"
 		event.TargetID = sender.uid
 		event.Message = message
+	case message.Type == "chat":
+		if time.Since(sender.lastChatAt) < 400*time.Millisecond {
+			return fmt.Errorf("please wait before sending another live chat message")
+		}
+		message.SenderID = sender.uid
+		message.SenderRole = sender.role
+		message.SentAt = time.Now().UTC().Format(time.RFC3339Nano)
+		switch message.ChatKind {
+		case "text":
+			message.Text = strings.TrimSpace(message.Text)
+			if message.Text == "" || utf8.RuneCountInString(message.Text) > 500 {
+				return fmt.Errorf("live comments must be between 1 and 500 characters")
+			}
+			message.Sticker = ""
+		case "sticker":
+			message.Text = ""
+			message.Sticker = strings.ToLower(strings.TrimSpace(message.Sticker))
+			if !isLiveSticker(message.Sticker) {
+				return fmt.Errorf("this live sticker is not available")
+			}
+		default:
+			return fmt.Errorf("live chat message type is not supported")
+		}
+		sender.lastChatAt = time.Now()
+		event.Type = "chat"
+		event.Message = message
 	default:
 		return fmt.Errorf("unsupported signaling message")
 	}
@@ -477,8 +515,32 @@ func (s *signalServer) handleBusMessage(event busMessage) {
 			_ = target.send(event.Message)
 		}
 		return
+	case "chat":
+		recipients := make([]*client, 0)
+		if r != nil {
+			if r.host != nil {
+				recipients = append(recipients, r.host)
+			}
+			for _, viewer := range r.viewers {
+				recipients = append(recipients, viewer)
+			}
+		}
+		s.Unlock()
+		for _, recipient := range recipients {
+			_ = recipient.send(event.Message)
+		}
+		return
 	default:
 		s.Unlock()
+	}
+}
+
+func isLiveSticker(value string) bool {
+	switch value {
+	case "heart", "laugh", "clap", "fire", "share":
+		return true
+	default:
+		return false
 	}
 }
 

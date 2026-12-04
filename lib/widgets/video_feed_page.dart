@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -9,10 +10,12 @@ import 'package:vibely/controller/comment_controller.dart';
 import 'package:vibely/controller/video_feed_controller.dart';
 import 'package:vibely/models/video.dart';
 import 'package:vibely/screens/profile_screen.dart';
+import 'package:vibely/screens/live_stream_screen.dart';
 import 'package:vibely/services/video_download_service.dart';
 import 'package:vibely/widgets/comment_sheet.dart';
 import 'package:vibely/widgets/follow_button.dart';
 import 'package:vibely/widgets/linkup_ai_widget.dart';
+import 'package:vibely/widgets/live_stream_feed_tray.dart';
 import 'package:vibely/widgets/profile_icon.dart';
 import 'package:vibely/widgets/video_player_item.dart';
 
@@ -94,6 +97,15 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
     controller.pauseFeedPlayback();
     try {
       await Get.to(() => ProfileScreen(userId: userId));
+    } finally {
+      if (mounted) controller.resumeFeedPlayback();
+    }
+  }
+
+  Future<void> _openLiveStream(Map<String, dynamic> stream) async {
+    controller.pauseFeedPlayback();
+    try {
+      await Get.to(() => LiveStreamViewerScreen(stream: stream));
     } finally {
       if (mounted) controller.resumeFeedPlayback();
     }
@@ -259,6 +271,15 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
                 left: 0,
                 right: 0,
                 child: _buildTopHeader(topInset: topInset, isWide: isWide),
+              ),
+              Positioned(
+                top: topInset + 70,
+                left: 0,
+                right: 0,
+                child: LiveStreamFeedTray(
+                  followingOnly: _isFollowing,
+                  onOpenStream: _openLiveStream,
+                ),
               ),
             ],
           );
@@ -443,7 +464,13 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    _buildPlayer(video, videoId, isActive),
+                    _buildPlayer(
+                      video,
+                      videoId,
+                      isActive,
+                      index: index,
+                      totalCount: totalCount,
+                    ),
                     _buildBottomScrim(),
                     Positioned(
                       left: 16,
@@ -521,7 +548,13 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        _buildPlayer(video, videoId, isActive),
+        _buildPlayer(
+          video,
+          videoId,
+          isActive,
+          index: index,
+          totalCount: totalCount,
+        ),
 
         // Bottom readability scrim
         IgnorePointer(child: _buildBottomScrim()),
@@ -561,7 +594,13 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
     );
   }
 
-  Widget _buildPlayer(Video video, String videoId, bool isActive) {
+  Widget _buildPlayer(
+    Video video,
+    String videoId,
+    bool isActive, {
+    required int index,
+    required int totalCount,
+  }) {
     return Obx(
       () => VideoPlayerItem(
         videoUrl: video.videoUrl ?? "",
@@ -571,6 +610,9 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
         isMuted: controller.isMuted.value,
         isPausedExternally: controller.isExternallyPaused.value,
         showProgressBar: true,
+        onVideoCompleted: index < totalCount - 1
+            ? () => _advanceToNextVideo(index, totalCount)
+            : null,
         onDoubleTapLike: videoId.isEmpty
             ? null
             : () {
@@ -578,6 +620,22 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
                   controller.toggleLike(videoId);
                 }
               },
+      ),
+    );
+  }
+
+  void _advanceToNextVideo(int completedIndex, int totalCount) {
+    if (!mounted ||
+        !_pageController.hasClients ||
+        _currentPage != completedIndex ||
+        completedIndex >= totalCount - 1) {
+      return;
+    }
+
+    unawaited(
+      _pageController.nextPage(
+        duration: const Duration(milliseconds: 350),
+        curve: Curves.easeOutCubic,
       ),
     );
   }
@@ -741,6 +799,7 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
     final creatorId = video.userId ?? '';
     final isExpanded = _expandedCaptions.contains(videoId);
     final title = video.artistSongName?.trim() ?? '';
+    final audioTrackName = video.feedAudioTrackName ?? '';
     final description = video.descriptionTags?.trim() ?? '';
     final canFollow = creatorId.isNotEmpty && creatorId != currentUserId;
 
@@ -801,8 +860,8 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
               Row(
                 children: [
                   const Icon(
-                    Icons.music_note_rounded,
-                    color: Color(0xFF60A5FA),
+                    Icons.movie_creation_outlined,
+                    color: Color(0xFFB49BFF),
                     size: 16,
                   ),
                   const SizedBox(width: 5),
@@ -815,6 +874,35 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
                         color: Colors.white.withValues(alpha: 0.95),
                         fontSize: 13.5,
                         fontWeight: FontWeight.w600,
+                        shadows: const [
+                          Shadow(color: Colors.black54, blurRadius: 6),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+
+            if (audioTrackName.isNotEmpty) ...[
+              const SizedBox(height: 5),
+              Row(
+                children: [
+                  const Icon(
+                    Icons.music_note_rounded,
+                    color: Color(0xFF60A5FA),
+                    size: 15,
+                  ),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      audioTrackName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.poppins(
+                        color: Colors.white.withValues(alpha: 0.86),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
                         shadows: const [
                           Shadow(color: Colors.black54, blurRadius: 6),
                         ],

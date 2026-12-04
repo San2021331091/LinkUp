@@ -1,6 +1,7 @@
 class Video {
   final String? id;
   final String? artistSongName;
+  final String? audioTrackName;
   final String? descriptionTags;
   final String? videoUrl;
   final String? thumbnailUrl;
@@ -10,9 +11,28 @@ class Video {
   final int? viewsCount;
   final DateTime? createdAt;
 
+  /// Prefer the dedicated field, then recover credits from older posts.
+  String? get feedAudioTrackName {
+    final savedName = audioTrackName?.trim();
+    if (savedName != null && savedName.isNotEmpty) return savedName;
+
+    final description = descriptionTags ?? '';
+    final legacyCredit = RegExp(
+      r'(?:^|\n)Music:\s*([^\r\n]+)',
+      caseSensitive: false,
+    ).firstMatch(description)?.group(1)?.trim();
+    if (legacyCredit == null || legacyCredit.isEmpty) return null;
+
+    final jamendoMarker = legacyCredit.indexOf(' (Jamendo,');
+    return jamendoMarker > 0
+        ? legacyCredit.substring(0, jamendoMarker).trim()
+        : legacyCredit;
+  }
+
   Video({
     this.id,
     this.artistSongName,
+    this.audioTrackName,
     this.descriptionTags,
     this.videoUrl,
     this.thumbnailUrl,
@@ -28,6 +48,7 @@ class Video {
     return Video(
       id: json['id']?.toString(),
       artistSongName: json['artist_song_name'] ?? '',
+      audioTrackName: json['audio_track_name']?.toString(),
       descriptionTags: json['description_tags'] ?? '',
       videoUrl: json['video_url'] ?? '',
       thumbnailUrl: json['thumbnail_url'] ?? '',
@@ -45,6 +66,7 @@ class Video {
     return {
       "id": id,
       "artist_song_name": artistSongName,
+      "audio_track_name": audioTrackName,
       "description_tags": descriptionTags,
       "video_url": videoUrl,
       "thumbnail_url": thumbnailUrl,
@@ -59,6 +81,7 @@ class Video {
   Video copyWith({
     String? id,
     String? artistSongName,
+    String? audioTrackName,
     String? descriptionTags,
     String? videoUrl,
     String? thumbnailUrl,
@@ -71,6 +94,7 @@ class Video {
     return Video(
       id: id ?? this.id,
       artistSongName: artistSongName ?? this.artistSongName,
+      audioTrackName: audioTrackName ?? this.audioTrackName,
       descriptionTags: descriptionTags ?? this.descriptionTags,
       videoUrl: videoUrl ?? this.videoUrl,
       thumbnailUrl: thumbnailUrl ?? this.thumbnailUrl,

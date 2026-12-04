@@ -6,6 +6,7 @@ import 'package:vibely/controller/video_feed_controller.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/widgets/video_post_edit_dialog.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show SupabaseClient;
 
 class AdminPanelScreen extends StatefulWidget {
   const AdminPanelScreen({super.key});
@@ -26,6 +27,8 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
   List<Map<String, dynamic>> _statuses = [];
   List<Map<String, dynamic>> _comments = [];
   List<Map<String, dynamic>> _earnings = [];
+  List<Map<String, dynamic>> _withdrawalRequests = [];
+  String? _withdrawalRequestsError;
   int _userCount = 0;
   int _videoCount = 0;
 
@@ -70,6 +73,7 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
     setState(() {
       _busy = true;
       _error = null;
+      _withdrawalRequestsError = null;
     });
     try {
       final client = SupabaseAuth.maybeClient;
@@ -117,6 +121,7 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
               .order('id', ascending: true)
               .range(from, to),
         ),
+        _fetchWithdrawalRequests(client),
       ]);
       if (!mounted) return;
       final users = results[0];
@@ -124,6 +129,7 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
       final statuses = results[2];
       final comments = results[3];
       final earnings = results[4];
+      final withdrawalRequests = results[5];
       final latestEarningsTotal = earnings.fold<double>(
         0,
         (sum, item) => sum + _decimal(item['total_earning']),
@@ -134,6 +140,7 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
         _statuses = statuses;
         _comments = comments;
         _earnings = earnings;
+        _withdrawalRequests = withdrawalRequests;
         _userCount = users.length;
         _videoCount = videos.length;
         _overview = {
@@ -185,6 +192,23 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
     }
   }
 
+  Future<List<Map<String, dynamic>>> _fetchWithdrawalRequests(
+    SupabaseClient client,
+  ) async {
+    try {
+      return await _fetchAllRows(
+        (from, to) async => await client
+            .from('withdrawal_requests')
+            .select()
+            .order('created_at', ascending: false)
+            .range(from, to),
+      );
+    } catch (error) {
+      _withdrawalRequestsError = error.toString();
+      return [];
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_checkingAdminAccess) {
@@ -202,7 +226,7 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
     }
     if (!_isCurrentAdminAccount) return _buildAccessDenied();
     return DefaultTabController(
-      length: 6,
+      length: 7,
       child: Scaffold(
         backgroundColor: const Color(0xFF0F172A),
         appBar: AppBar(
@@ -214,7 +238,7 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
           ),
           actions: [
             IconButton(
-              tooltip: 'Support inbox',
+              tooltip: 'Messages and support requests',
               onPressed: () => Navigator.of(context).push<void>(
                 MaterialPageRoute(builder: (_) => const SupportInboxScreen()),
               ),
@@ -238,6 +262,7 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
                 text: 'Comments',
               ),
               Tab(icon: Icon(Icons.payments_outlined), text: 'Earnings'),
+              Tab(icon: Icon(Icons.request_quote_outlined), text: 'Payments'),
             ],
           ),
         ),
@@ -257,6 +282,7 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
                       _buildStatuses(),
                       _buildComments(),
                       _buildEarnings(),
+                      _buildWithdrawalRequests(),
                     ],
                   ),
                   if (_busy)
@@ -961,6 +987,42 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
             ],
           ),
         ),
+      ),
+    ),
+  );
+
+  Widget _buildWithdrawalRequests() => _buildListPage(
+    title: 'Payment requests (${_withdrawalRequests.length})',
+    items: _withdrawalRequests,
+    emptyMessage: _withdrawalRequestsError == null
+        ? 'No payment requests found.'
+        : 'Could not load payment requests: $_withdrawalRequestsError',
+    itemBuilder: (request) => Card(
+      color: const Color(0xFF172033),
+      margin: const EdgeInsets.only(bottom: 8),
+      child: ListTile(
+        leading: const CircleAvatar(
+          backgroundColor: Color(0xFF26364E),
+          child: Icon(Icons.payments_outlined, color: Color(0xFF5CE0B5)),
+        ),
+        title: Text(
+          'Tk ${_decimal(request['amount']).toStringAsFixed(2)}',
+          style: const TextStyle(
+            color: Colors.white,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        subtitle: Text(
+          '${_fallback(request['method'], 'Payment method')}  ·  '
+          '${_fallback(request['status'], 'pending')}\n'
+          'User: ${_asString(request['user_id'])}\n'
+          '${_asString(request['created_at'])}',
+          maxLines: 3,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: Colors.white54, fontSize: 11),
+        ),
+        trailing: const Icon(Icons.chevron_right, color: Colors.white54),
+        onTap: () => _showRecordDetails('Payment request details', request),
       ),
     ),
   );

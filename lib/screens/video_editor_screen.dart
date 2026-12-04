@@ -17,11 +17,13 @@ import 'package:vibely/widgets/jamendo_track_picker_sheet.dart';
 class VideoEditorResult {
   const VideoEditorResult(
     this.file, {
+    this.audioTrackName,
     this.musicCredit,
     required this.keepsOriginalSound,
   });
 
   final File file;
+  final String? audioTrackName;
   final String? musicCredit;
   final bool keepsOriginalSound;
 }
@@ -651,10 +653,17 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
         colorMatrix: _filters[_filter],
       );
       if (mounted) {
+        final musicCredit = _musicVolume > 0 ? _musicCredit : null;
+        final creditMarker = musicCredit?.indexOf(' (Jamendo,') ?? -1;
         _close(
           VideoEditorResult(
             output,
-            musicCredit: _musicVolume > 0 ? _musicCredit : null,
+            audioTrackName: _musicVolume > 0
+                ? creditMarker >= 0
+                    ? musicCredit!.substring(0, creditMarker)
+                    : _musicTitle
+                : null,
+            musicCredit: musicCredit,
             keepsOriginalSound: _audibleVolume > 0,
           ),
         );

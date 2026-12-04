@@ -9,6 +9,7 @@ import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/controller/profile_controller.dart';
 import 'package:vibely/screens/admin_panel_screen.dart';
 import 'package:vibely/screens/creator_screens.dart';
+import 'package:vibely/screens/live_stream_screen.dart';
 import 'package:vibely/services/linkup_deep_link_service.dart';
 import 'package:vibely/utils/url_opener.dart';
 import 'package:vibely/widgets/video_player_item.dart';
@@ -133,6 +134,39 @@ class _ProfileScreenState extends State<ProfileScreen> {
     try {
       await controller.deleteOwnVideo(videoId);
       Get.snackbar('Deleted', 'Your video post was removed.');
+    } catch (error) {
+      Get.snackbar('Delete failed', error.toString());
+    }
+  }
+
+  Future<void> _deleteOwnLiveHistory(String sessionId) async {
+    if (currentUserId.isEmpty || currentUserId != widget.userId) return;
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xFF172033),
+        title: const Text('Delete live history?'),
+        content: const Text(
+          'This removes the ended live session from your profile history.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (shouldDelete != true || !mounted) return;
+
+    try {
+      await controller.deleteOwnLiveHistory(sessionId);
+      Get.snackbar('Deleted', 'Live session removed from your history.');
     } catch (error) {
       Get.snackbar('Delete failed', error.toString());
     }
@@ -557,6 +591,77 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
                   const SizedBox(height: 60),
                   // ── Videos section ────────────────────────────
+                  Obx(() {
+                    final stream = controller.activeLive.isEmpty
+                        ? null
+                        : controller.activeLive.first;
+                    if (stream == null) return const SizedBox.shrink();
+                    return Container(
+                      margin: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFF3E67).withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(15),
+                        border: Border.all(
+                          color: const Color(0xFFFF647F).withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFF3E67),
+                              borderRadius: BorderRadius.circular(30),
+                            ),
+                            child: Text(
+                              'LIVE',
+                              style: GoogleFonts.poppins(
+                                color: Colors.white,
+                                fontSize: 9,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              stream['title']?.toString() ?? 'Live stream',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.poppins(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (isMe)
+                            Text(
+                              'You are live',
+                              style: GoogleFonts.poppins(
+                                color: Colors.white70,
+                                fontSize: 10,
+                              ),
+                            )
+                          else
+                            TextButton.icon(
+                              onPressed: () => Get.to(
+                                () => LiveStreamViewerScreen(stream: stream),
+                              ),
+                              icon: const Icon(Icons.play_arrow_rounded),
+                              label: const Text('Join'),
+                            ),
+                        ],
+                      ),
+                    );
+                  }),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Row(
@@ -723,6 +828,136 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     );
                   }),
 
+                  Obx(() {
+                    final history = controller.liveHistory;
+                    if (history.isEmpty) return const SizedBox.shrink();
+
+                    return Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 28, 16, 0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.history_rounded,
+                                size: 19,
+                                color: Color(0xFFFF647F),
+                              ),
+                              const SizedBox(width: 7),
+                              Text(
+                                'Live history',
+                                style: GoogleFonts.poppins(
+                                  color: Colors.white,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const Spacer(),
+                              Text(
+                                '${history.length} sessions',
+                                style: GoogleFonts.poppins(
+                                  color: Colors.white54,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          ...history.map((session) {
+                            final createdAt = DateTime.tryParse(
+                              session['created_at']?.toString() ?? '',
+                            )?.toLocal();
+                            final dateLabel = createdAt == null
+                                ? 'Date unavailable'
+                                : _formatLiveHistoryDate(createdAt);
+                            return Container(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 13,
+                                vertical: 11,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.055),
+                                borderRadius: BorderRadius.circular(13),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.08),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 38,
+                                    height: 38,
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFFF3E67)
+                                          .withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(11),
+                                    ),
+                                    child: const Icon(
+                                      Icons.videocam_rounded,
+                                      color: Color(0xFFFF647F),
+                                      size: 20,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 11),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          session['title']?.toString() ??
+                                              'Live stream',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: GoogleFonts.poppins(
+                                            color: Colors.white,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          'You were live on $dateLabel',
+                                          style: GoogleFonts.poppins(
+                                            color: Colors.white54,
+                                            fontSize: 10,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  if (isMe)
+                                    IconButton(
+                                      tooltip: 'Delete live history',
+                                      onPressed: () =>
+                                          _deleteOwnLiveHistory(
+                                            session['id']?.toString() ?? '',
+                                          ),
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(
+                                        Icons.delete_outline_rounded,
+                                        color: Colors.white70,
+                                        size: 19,
+                                      ),
+                                    )
+                                  else
+                                    const Icon(
+                                      Icons.check_circle_rounded,
+                                      color: Color(0xFF45C486),
+                                      size: 17,
+                                    ),
+                                ],
+                              ),
+                            );
+                          }),
+                        ],
+                      ),
+                    );
+                  }),
+
                   const SizedBox(height: 40),
                 ],
               ),
@@ -735,6 +970,27 @@ class _ProfileScreenState extends State<ProfileScreen> {
 }
 
 // ── Stat card ─────────────────────────────────────────────────────────────
+String _formatLiveHistoryDate(DateTime date) {
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+  final hour = date.hour % 12 == 0 ? 12 : date.hour % 12;
+  final minute = date.minute.toString().padLeft(2, '0');
+  final period = date.hour >= 12 ? 'PM' : 'AM';
+  return '${months[date.month - 1]} ${date.day}, ${date.year} · $hour:$minute $period';
+}
+
 class _StatCard extends StatelessWidget {
   final String label;
   final int value;

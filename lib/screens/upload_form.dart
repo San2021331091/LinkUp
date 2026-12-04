@@ -9,6 +9,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:simple_circular_progress_bar/simple_circular_progress_bar.dart';
 import 'package:vibely/models/jamendo_track.dart';
 import 'package:vibely/controller/upload_controller.dart';
+import 'package:vibely/services/linkup_ai_service.dart';
 import 'package:vibely/services/jamendo_music_service.dart';
 import 'package:vibely/services/video_audio_editor.dart';
 import 'package:vibely/screens/video_editor_screen.dart';
@@ -19,6 +20,7 @@ class UploadForm extends StatefulWidget {
   final File videoFile;
   final String videoPath;
   final String? musicCredit;
+  final String? audioTrackName;
   final bool ownsInput;
 
   const UploadForm({
@@ -26,6 +28,7 @@ class UploadForm extends StatefulWidget {
     required this.videoFile,
     required this.videoPath,
     this.musicCredit,
+    this.audioTrackName,
     this.ownsInput = false,
   });
 
@@ -38,8 +41,10 @@ class _UploadFormState extends State<UploadForm> {
   bool isVideoInitialized = false;
   bool isMuted = false;
   bool _isPreparingVideo = false;
+  bool _generatingMetadata = false;
   JamendoTrack? _selectedTrack;
   File? _customAudioFile;
+  String? _editorAudioTrackName;
   late File _activeVideoFile;
   final List<String> _editorMusicCredits = [];
   late final Worker _progressWorker;
@@ -50,6 +55,7 @@ class _UploadFormState extends State<UploadForm> {
       TextEditingController();
   final JamendoMusicService _jamendoMusicService = JamendoMusicService();
   final VideoAudioEditor _videoAudioEditor = VideoAudioEditor();
+  final LinkUpAIService _linkUpAIService = LinkUpAIService();
 
   final UploadController uploadController = Get.put(UploadController());
 
@@ -66,6 +72,7 @@ class _UploadFormState extends State<UploadForm> {
   void initState() {
     super.initState();
     _activeVideoFile = widget.videoFile;
+    _editorAudioTrackName = widget.audioTrackName;
     if (widget.musicCredit case final credit?) _editorMusicCredits.add(credit);
     initializeVideo();
 
@@ -116,6 +123,11 @@ class _UploadFormState extends State<UploadForm> {
       _activeVideoFile = editedFile;
       if (!edit.keepsOriginalSound) _editorMusicCredits.clear();
       if (edit.musicCredit case final credit?) _editorMusicCredits.add(credit);
+      if (edit.audioTrackName != null) {
+        _editorAudioTrackName = edit.audioTrackName;
+      } else if (!edit.keepsOriginalSound) {
+        _editorAudioTrackName = null;
+      }
       playerController = null;
       isVideoInitialized = false;
     });
@@ -125,6 +137,90 @@ class _UploadFormState extends State<UploadForm> {
       await previousFile.delete();
     }
     await initializeVideo();
+  }
+
+  Future<void> _generateVideoDetails() async {
+    if (_generatingMetadata) return;
+    final notesController = TextEditingController(
+      text: descriptionTextEditingControler.text.trim(),
+    );
+    String? notes;
+    try {
+      final navigator = Navigator.of(context, rootNavigator: true);
+      final dialogRoute = DialogRoute<String>(
+        context: context,
+        barrierDismissible: true,
+        builder: (dialogContext) => AlertDialog(
+          backgroundColor: const Color(0xFF182238),
+          title: Text(
+            'Describe your clip',
+            style: GoogleFonts.poppins(
+              color: Colors.white,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          content: TextField(
+            controller: notesController,
+            autofocus: true,
+            minLines: 2,
+            maxLines: 5,
+            maxLength: 1500,
+            textCapitalization: TextCapitalization.sentences,
+            style: GoogleFonts.poppins(color: Colors.white),
+            decoration: InputDecoration(
+              hintText: 'What happens in the video?',
+              hintStyle: GoogleFonts.poppins(color: Colors.white54),
+              counterStyle: GoogleFonts.poppins(color: Colors.white54),
+            ),
+            onSubmitted: (value) => Navigator.of(dialogContext).pop(value),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              onPressed: () => Navigator.of(
+                dialogContext,
+              ).pop(notesController.text),
+              icon: const Icon(Icons.auto_awesome_rounded),
+              label: const Text('Generate'),
+            ),
+          ],
+        ),
+      );
+      notes = await navigator.push<String>(dialogRoute);
+      await dialogRoute.completed;
+    } finally {
+      notesController.dispose();
+    }
+
+    final clipNotes = notes?.trim() ?? '';
+    if (clipNotes.isEmpty || !mounted) return;
+    setState(() => _generatingMetadata = true);
+    try {
+      final metadata = await _linkUpAIService.generateVideoMetadata(clipNotes);
+      if (!mounted) return;
+      setState(() {
+        artistSongTextEditingControler.text = metadata.title;
+        descriptionTextEditingControler.text = metadata.description;
+      });
+      Get.snackbar(
+        'Details generated',
+        'Review the title and description before uploading.',
+        snackPosition: SnackPosition.BOTTOM,
+      );
+    } catch (error) {
+      if (mounted) {
+        Get.snackbar(
+          'Could not generate details',
+          error.toString(),
+          snackPosition: SnackPosition.BOTTOM,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _generatingMetadata = false);
+    }
   }
 
   void togglePlay() {
@@ -230,6 +326,7 @@ class _UploadFormState extends State<UploadForm> {
       if (!mounted) return;
       await uploadController.saveVideoInformationToSupabaseDatabase(
         artistSongName: title,
+        audioTrackName: _getAudioTrackName(),
         descriptionTags: finalDescription,
         videoFilePath: editedVideo?.path ?? _activeVideoFile.path,
         context: context,
@@ -248,6 +345,30 @@ class _UploadFormState extends State<UploadForm> {
         if (file != null && await file.exists()) await file.delete();
       }
     }
+  }
+
+  String? _getAudioTrackName() {
+    final names = <String>{};
+    final editorName = _editorAudioTrackName?.trim();
+    if (editorName != null && editorName.isNotEmpty) names.add(editorName);
+
+    final track = _selectedTrack;
+    if (track != null) names.add('${track.title} by ${track.artist}');
+
+    final customAudio = _customAudioFile;
+    if (customAudio != null) {
+      final pathSegments = customAudio.uri.pathSegments;
+      final fileName = pathSegments.isNotEmpty
+          ? pathSegments.last
+          : customAudio.path.split(Platform.pathSeparator).last;
+      final displayName = fileName
+          .replaceFirst(RegExp(r'\.[^.]+$'), '')
+          .replaceFirst(RegExp(r'^picked_audio_[a-fA-F0-9-]{36}_'), '')
+          .trim();
+      if (displayName.isNotEmpty) names.add(displayName);
+    }
+
+    return names.isEmpty ? null : names.join(' · ');
   }
 
   Future<void> _chooseMusic() async {
@@ -611,6 +732,30 @@ class _UploadFormState extends State<UploadForm> {
             ),
           ),
           const SizedBox(height: 14),
+          OutlinedButton.icon(
+            onPressed: _generatingMetadata ? null : _generateVideoDetails,
+            icon: _generatingMetadata
+                ? const SizedBox(
+                    width: 17,
+                    height: 17,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.auto_awesome_rounded),
+            label: Text(
+              _generatingMetadata
+                  ? 'Generating title and description…'
+                  : 'Generate title and description with AI',
+              textAlign: TextAlign.center,
+            ),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: const Color(0xFFB49BFF),
+              side: BorderSide(
+                color: const Color(0xFFB49BFF).withValues(alpha: 0.45),
+              ),
+              minimumSize: const Size(double.infinity, 48),
+            ),
+          ),
+          const SizedBox(height: 14),
           _buildModernField(
             controller: artistSongTextEditingControler,
             label: "Video Title",
@@ -770,9 +915,11 @@ class _UploadFormState extends State<UploadForm> {
                         ),
                       );
                     }
-                    if (progress == 0) {
+                    if (progress < 0.15) {
+                      final compressionPercent =
+                          (progress / 0.15 * 100).clamp(0, 100).round();
                       return Text(
-                        "Compressing video...",
+                        "Compressing video $compressionPercent%",
                         style: GoogleFonts.poppins(
                           color: Colors.white,
                           fontSize: 16,
@@ -780,8 +927,11 @@ class _UploadFormState extends State<UploadForm> {
                         ),
                       );
                     }
+                    final phaseText = progress < 0.95
+                        ? "Uploading ${((progress - 0.15) / 0.8 * 100).clamp(0, 100).round()}%"
+                        : "Publishing ${(progress * 100).clamp(0, 100).round()}%";
                     return Text(
-                      "Uploading ${(progress * 100).toStringAsFixed(0)}%",
+                      phaseText,
                       style: GoogleFonts.poppins(
                         color: Colors.white,
                         fontSize: 16,
@@ -791,7 +941,7 @@ class _UploadFormState extends State<UploadForm> {
                   }),
                   const SizedBox(height: 6),
                   Text(
-                    "Please keep the app open",
+                    "You can switch apps while this upload runs.",
                     style: GoogleFonts.poppins(
                       color: Colors.white.withValues(alpha: 0.8),
                       fontSize: 12,

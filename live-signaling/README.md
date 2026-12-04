@@ -70,4 +70,9 @@ provides ICE server configuration. Viewers send `ready`; the host then sends
 each viewer an SDP `offer`, and that viewer returns an SDP `answer`. The app
 waits for ICE gathering before exchanging SDP, so candidates are included in
 the descriptions. Redis Pub/Sub lets separate service instances relay these
-messages, while host presence is tracked with an expiring lease.
+messages, while host presence is tracked with an expiring lease. Connected
+participants can also send text chat messages (up to 500 characters) and the
+server-approved `heart`, `laugh`, `clap`, `fire`, and `share` sticker reactions.
+The service stamps the authenticated sender ID and relays chat through Redis
+to everyone in the room. Live chat is temporary and is not stored as video or
+comment history.

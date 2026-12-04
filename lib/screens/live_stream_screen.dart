@@ -6,8 +6,10 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:get/get.dart' hide navigator;
 import 'package:google_fonts/google_fonts.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/services/live_signaling_service.dart';
+import 'package:vibely/widgets/live_chat_panel.dart';
 
 const _liveBackground = Color(0xFF001527);
 const _liveAccent = Color(0xFFFF3E67);
@@ -50,6 +52,7 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
   final RTCVideoRenderer _cameraRenderer = RTCVideoRenderer();
   late final Future<void> _rendererInitialization;
   final Map<String, RTCPeerConnection> _viewerPeers = {};
+  final List<Map<String, dynamic>> _chatMessages = [];
   LiveSignalingClient? _signaling;
   StreamSubscription<Map<String, dynamic>>? _signalingSubscription;
   Completer<Map<String, dynamic>>? _joinedCompleter;
@@ -58,6 +61,7 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
   MediaStreamTrack? _cameraTrack;
   MediaStreamTrack? _microphoneTrack;
   String? _liveStreamId;
+  String? _liveJoinCode;
   String? _error;
   bool _busy = true;
   bool _isLive = false;
@@ -107,6 +111,7 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
       );
       final details = Map<String, dynamic>.from(created.data as Map);
       _liveStreamId = details['id'] as String?;
+      _liveJoinCode = details['join_code']?.toString();
       final streamId = _liveStreamId;
       final serverUrl = dotenv.env['LIVE_SIGNALING_URL']?.trim();
       final accessToken = SupabaseAuth.supabase.auth.currentSession?.accessToken;
@@ -183,8 +188,41 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
         .replaceFirst('Bad state: ', '');
   }
 
+  void _receiveChat(Map<String, dynamic> message) {
+    if (!mounted) return;
+    setState(() {
+      _chatMessages.add(message);
+      if (_chatMessages.length > 100) _chatMessages.removeAt(0);
+    });
+  }
+
+  void _sendChatText(String text) {
+    _signaling?.send({'type': 'chat', 'kind': 'text', 'text': text});
+  }
+
+  void _sendChatSticker(String sticker) {
+    _signaling?.send({'type': 'chat', 'kind': 'sticker', 'sticker': sticker});
+  }
+
+  Future<void> _shareLive() async {
+    final joinCode = _liveJoinCode;
+    if (joinCode == null || joinCode.isEmpty) return;
+    await SharePlus.instance.share(
+      ShareParams(
+        text: "I'm live on LinkUp: ${widget.title}\n"
+            'Open Upload, tap “Join by code,” and enter: $joinCode',
+      ),
+    );
+  }
+
   void _handleHostSignal(Map<String, dynamic> message) {
     switch (message['type']) {
+      case 'chat':
+        _receiveChat(message);
+        break;
+      case 'chat_error':
+        Get.snackbar('Live chat', message['error']?.toString() ?? 'Message could not be sent.');
+        break;
       case 'joined':
         final completer = _joinedCompleter;
         if (completer != null && !completer.isCompleted) completer.complete(message);
@@ -427,6 +465,45 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
                         top: 14,
                         child: _LiveBadge(label: 'LIVE'),
                       ),
+                    if (_isLive && _liveJoinCode != null)
+                      Positioned(
+                        right: 14,
+                        top: 14,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 11,
+                            vertical: 7,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.55),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.2),
+                            ),
+                          ),
+                          child: Text(
+                            'JOIN CODE  $_liveJoinCode',
+                            style: GoogleFonts.poppins(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 1,
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (_isLive)
+                      Positioned(
+                        left: 9,
+                        right: 9,
+                        bottom: 9,
+                        child: LiveChatPanel(
+                          messages: _chatMessages,
+                          onSendText: _sendChatText,
+                          onSendSticker: _sendChatSticker,
+                          onShare: () => unawaited(_shareLive()),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -493,6 +570,7 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
   final RTCVideoRenderer _viewerRenderer = RTCVideoRenderer();
   late final Future<void> _rendererInitialization;
   RTCPeerConnection? _peer;
+  final List<Map<String, dynamic>> _chatMessages = [];
   LiveSignalingClient? _signaling;
   StreamSubscription<Map<String, dynamic>>? _signalingSubscription;
   Completer<void>? _joinedCompleter;
@@ -555,8 +633,58 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
     }
   }
 
+  void _receiveChat(Map<String, dynamic> message) {
+    if (!mounted) return;
+    setState(() {
+      _chatMessages.add(message);
+      if (_chatMessages.length > 100) _chatMessages.removeAt(0);
+    });
+  }
+
+  void _sendChatText(String text) {
+    _signaling?.send({'type': 'chat', 'kind': 'text', 'text': text});
+  }
+
+  void _sendChatSticker(String sticker) {
+    _signaling?.send({'type': 'chat', 'kind': 'sticker', 'sticker': sticker});
+  }
+
+  Future<void> _shareLive() async {
+    final title = widget.stream['title']?.toString() ?? 'Live stream';
+    var joinCode = widget.stream['join_code']?.toString().trim().toUpperCase() ?? '';
+    if (joinCode.isEmpty) {
+      final streamId = widget.stream['id']?.toString() ?? '';
+      if (streamId.isEmpty) return;
+      try {
+        final row = await SupabaseAuth.supabase
+            .from('live_streams')
+            .select('join_code')
+            .eq('id', streamId)
+            .eq('status', 'live')
+            .maybeSingle();
+        joinCode = row?['join_code']?.toString().trim().toUpperCase() ?? '';
+      } catch (_) {}
+    }
+    if (joinCode.isEmpty) {
+      Get.snackbar('Invite unavailable', 'This live has no join code.');
+      return;
+    }
+    await SharePlus.instance.share(
+      ShareParams(
+        text: 'Join "$title" live on LinkUp.\n'
+            'Open Upload, tap “Join by code,” and enter: $joinCode',
+      ),
+    );
+  }
+
   void _handleViewerSignal(Map<String, dynamic> message) {
     switch (message['type']) {
+      case 'chat':
+        _receiveChat(message);
+        break;
+      case 'chat_error':
+        Get.snackbar('Live chat', message['error']?.toString() ?? 'Message could not be sent.');
+        break;
       case 'joined':
         try {
           _iceServers = _parseIceServers(message['ice_servers']);
@@ -718,6 +846,18 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
                           ],
                         ),
                       ),
+                    ),
+                  ),
+                if (!_loading && _error == null)
+                  Positioned(
+                    left: 9,
+                    right: 9,
+                    bottom: 9,
+                    child: LiveChatPanel(
+                      messages: _chatMessages,
+                      onSendText: _sendChatText,
+                      onSendSticker: _sendChatSticker,
+                      onShare: () => unawaited(_shareLive()),
                     ),
                   ),
               ],

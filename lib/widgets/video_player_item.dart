@@ -32,6 +32,7 @@ class VideoPlayerItem extends StatefulWidget {
   final bool previewOnly;
   final VoidCallback? onDoubleTapLike;
   final VoidCallback? onPreviewTap;
+  final VoidCallback? onVideoCompleted;
 
   const VideoPlayerItem({
     super.key,
@@ -45,6 +46,7 @@ class VideoPlayerItem extends StatefulWidget {
     this.previewOnly = false,
     this.onDoubleTapLike,
     this.onPreviewTap,
+    this.onVideoCompleted,
   });
 
   @override
@@ -62,6 +64,7 @@ class _VideoPlayerItemState extends State<VideoPlayerItem>
   bool _hasError = false;
   bool _isDisposed = false;
   bool _userPaused = false;
+  bool _videoEndHandled = false;
   bool _viewTracked = false;
   bool _videoAdBreakHandled = false;
   bool _isVideoAdBreakInProgress = false;
@@ -125,6 +128,7 @@ class _VideoPlayerItemState extends State<VideoPlayerItem>
         (!widget.previewOnly && widget.videoUrl != oldWidget.videoUrl)) {
       _disposeController();
       _userPaused = false;
+      _videoEndHandled = false;
       _viewTracked = false;
       _videoAdBreakHandled = false;
       _isVideoAdBreakInProgress = false;
@@ -145,6 +149,16 @@ class _VideoPlayerItemState extends State<VideoPlayerItem>
       if (!widget.isActive) {
         // Reset manual pause when leaving a page so revisiting auto-plays cleanly.
         _userPaused = false;
+      }
+      if (widget.isActive &&
+          !oldWidget.isActive &&
+          _videoEndHandled &&
+          _controller != null) {
+        _videoEndHandled = false;
+        unawaited(
+          _controller!.seekTo(Duration.zero).then((_) => _syncPlayback()),
+        );
+        return;
       }
       _syncPlayback();
     }
@@ -209,6 +223,7 @@ class _VideoPlayerItemState extends State<VideoPlayerItem>
       _controller = nextController;
       _isInitialized = true;
       _hasError = false;
+      _videoEndHandled = false;
 
       _progressNotifier.value = _VideoProgressState(
         position: nextController.value.position,
@@ -291,20 +306,36 @@ class _VideoPlayerItemState extends State<VideoPlayerItem>
       return;
     }
 
-    // Seamlessly loop when the active video finishes.
+    if (duration.inMilliseconds > 0 &&
+        position < duration - const Duration(milliseconds: 250)) {
+      _videoEndHandled = false;
+    }
+
+    // Advance after an end-of-clip ad. Non-feed players and the last loaded
+    // feed item keep the previous looping behavior.
     if (!_isVideoAdBreakInProgress &&
-        duration.inMilliseconds > 0 &&
-        position >= duration - const Duration(milliseconds: 250)) {
-      if (widget.isActive && !widget.isPausedExternally && !_userPaused) {
-        ctrl.seekTo(Duration.zero).then((_) {
-          if (mounted &&
-              !_isDisposed &&
-              widget.isActive &&
-              !widget.isPausedExternally &&
-              !_userPaused) {
-            ctrl.play();
-          }
-        });
+        !_videoEndHandled &&
+        value.isCompleted &&
+        widget.isActive &&
+        !widget.isPausedExternally &&
+        !_userPaused) {
+      _videoEndHandled = true;
+      final onVideoCompleted = widget.onVideoCompleted;
+      if (onVideoCompleted != null) {
+        onVideoCompleted();
+      } else {
+        unawaited(
+          ctrl.seekTo(Duration.zero).then((_) async {
+            if (mounted &&
+                !_isDisposed &&
+                widget.isActive &&
+                !widget.isPausedExternally &&
+                !_userPaused) {
+              _videoEndHandled = false;
+              await ctrl.play();
+            }
+          }),
+        );
       }
     }
   }
@@ -328,7 +359,19 @@ class _VideoPlayerItemState extends State<VideoPlayerItem>
       final currentController = _controller;
       if (mounted && !_isDisposed && currentController != null) {
         try {
-          if (atVideoEnd) await currentController.seekTo(Duration.zero);
+          if (atVideoEnd &&
+              widget.isActive &&
+              !widget.isPausedExternally &&
+              !_userPaused) {
+            final onVideoCompleted = widget.onVideoCompleted;
+            if (onVideoCompleted != null) {
+              _videoEndHandled = true;
+              onVideoCompleted();
+              return;
+            }
+            await currentController.seekTo(Duration.zero);
+            _videoEndHandled = false;
+          }
           await _syncPlayback();
         } catch (error) {
           debugPrint('Could not resume video after its ad break: $error');

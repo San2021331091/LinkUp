@@ -423,4 +423,4 @@ This project is licensed under the **MIT License**.
 
 ## 📥 Download
 
-- [Download APK file](https://drive.google.com/file/d/1NLrzScpaN0DHoNSblPMIWFBuqSdJ9qVd/view?usp=sharing)
+- [Download APK file](https://drive.google.com/file/d/1paIyxOQAEe8Gwpt2V3ZIsGk2S5lCbKFv/view?usp=sharing)

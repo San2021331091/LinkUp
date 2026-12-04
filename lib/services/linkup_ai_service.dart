@@ -1,8 +1,8 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show FunctionException;
 import 'package:vibely/authentication/supabase_auth.dart';
 
@@ -16,132 +16,146 @@ class LinkUpAIService {
         ),
       );
 
-  static const _openRouterUrl = 'https://openrouter.ai/api/v1/chat/completions';
-  static const _tavilySearchUrl = 'https://api.tavily.com/search';
-
   final Dio _dio;
 
-  String? _setting(String key) {
-    if (!dotenv.isInitialized) return null;
-    final value = dotenv.env[key]?.trim();
-    return value == null || value.isEmpty ? null : value;
-  }
-
-  String? get _openRouterApiKey => _setting('OPENROUTER_API_KEY');
-  String? get _tavilyApiKey => _setting('TAVILY_API_KEY');
-
-  String get _openRouterModel =>
-      _setting('OPENROUTER_MODEL') ?? 'deepseek/deepseek-v4.1-flash-1017';
-
-  bool get isChatConfigured => _openRouterApiKey != null;
-
-  bool get isSearchConfigured => _tavilyApiKey != null;
-
+  bool get isChatConfigured => SupabaseAuth.maybeClient != null;
+  bool get isSearchConfigured => isChatConfigured;
+  bool get isVideoConfigured => isChatConfigured;
   bool get isImageConfigured => SupabaseAuth.currentUserId.isNotEmpty;
 
-  Future<String> chat(List<Map<String, String>> messages) async {
-    final apiKey = _openRouterApiKey;
-    if (apiKey == null) {
-      throw const LinkUpAIException(
-        'OPENROUTER_API_KEY is missing from the app .env file.',
-      );
-    }
-
+  Future<Map<String, dynamic>> _invoke(
+    String functionName,
+    Map<String, dynamic> body,
+  ) async {
+    final client = SupabaseAuth.maybeClient;
+    if (client == null) throw const LinkUpAIException('Sign in to use LinkUp AI.');
     try {
-      final response = await _dio.post<Map<String, dynamic>>(
-        _openRouterUrl,
-        data: {
-          'model': _openRouterModel,
-          'messages': [
-            {
-              'role': 'system',
-              'content':
-                  'You are LinkUp AI, a helpful assistant inside the LinkUp social app. Answer clearly and accurately. Use concise Markdown with descriptive headings for longer answers, short paragraphs, useful bullet or numbered lists, and fenced code blocks with a language tag. Use tables only when they make comparisons easier. Keep simple answers brief. When web search results are provided, base current factual claims on those results, cite the supplied URLs as Markdown links, and say when the sources do not establish an answer.',
-            },
-            ...messages,
-          ],
-          'max_tokens': 1200,
-          'temperature': 0.7,
-        },
-        options: Options(
-          contentType: Headers.jsonContentType,
-          responseType: ResponseType.json,
-          headers: {'Authorization': 'Bearer $apiKey', 'X-Title': 'LinkUp AI'},
-        ),
-      );
-
-      final choices = response.data?['choices'];
-      final firstChoice = choices is List && choices.isNotEmpty
-          ? choices.first
-          : null;
-      final message = firstChoice is Map ? firstChoice['message'] : null;
-      final reply = message is Map ? _messageText(message['content']) : null;
-      if (reply == null || reply.trim().isEmpty) {
-        throw const LinkUpAIException('The AI returned an empty response.');
+      final response = await client.functions.invoke(functionName, body: body);
+      if (response.data is Map) {
+        return Map<String, dynamic>.from(response.data as Map);
       }
-      return reply.trim();
-    } on DioException catch (error) {
-      throw _toAIException(error);
+      throw const LinkUpAIException('LinkUp AI returned an unreadable response.');
+    } on FunctionException catch (error) {
+      throw LinkUpAIException(_functionError(error));
     }
+  }
+
+  Future<String> chat(List<Map<String, String>> messages) async {
+    final result = await _invoke('linkup-ai', {
+      'action': 'chat',
+      'messages': messages,
+    });
+    final reply = result['reply'];
+    if (reply is! String || reply.trim().isEmpty) {
+      throw const LinkUpAIException('LinkUp AI returned an empty response.');
+    }
+    return reply.trim();
   }
 
   Future<List<TavilySearchResult>> searchWeb(String query) async {
-    final apiKey = _tavilyApiKey;
-    if (apiKey == null) {
-      throw const LinkUpAIException(
-        'TAVILY_API_KEY is missing from the app .env file.',
-      );
-    }
     final cleanedQuery = query.trim();
     if (cleanedQuery.isEmpty || cleanedQuery.length > 400) {
       throw const LinkUpAIException(
         'The web search query must be between 1 and 400 characters.',
       );
     }
-
-    try {
-      final response = await _dio.post<Map<String, dynamic>>(
-        _tavilySearchUrl,
-        data: {
-          'query': cleanedQuery,
-          'search_depth': 'basic',
-          'topic': 'general',
-          'max_results': 5,
-          'include_answer': false,
-          'include_raw_content': false,
-          'include_favicon': false,
-        },
-        options: Options(
-          contentType: Headers.jsonContentType,
-          responseType: ResponseType.json,
-          headers: {'Authorization': 'Bearer $apiKey'},
-        ),
+    final result = await _invoke('linkup-ai', {
+      'action': 'search',
+      'query': cleanedQuery,
+    });
+    final rawResults = result['results'];
+    if (rawResults is! List) {
+      throw const LinkUpAIException('Web search returned an unreadable response.');
+    }
+    final results = rawResults
+        .whereType<Map>()
+        .map(TavilySearchResult.fromJson)
+        .where((item) => item.url.isNotEmpty)
+        .toList(growable: false);
+    if (results.isEmpty) {
+      throw const LinkUpAIException(
+        'No useful web results were found. Try a different search.',
       );
+    }
+    return results;
+  }
 
-      final rawResults = response.data?['results'];
-      if (rawResults is! List) {
-        throw const LinkUpAIException(
-          'Tavily returned an unreadable search response.',
-        );
+  Future<GeneratedVideoMetadata> generateVideoMetadata(String clipNotes) async {
+    final notes = clipNotes.trim();
+    if (notes.isEmpty || notes.length > 1500) {
+      throw const LinkUpAIException(
+        'Describe your clip in 1 to 1500 characters first.',
+      );
+    }
+    final reply = await chat([
+      {
+        'role': 'user',
+        'content':
+            'Write a LinkUp video post title and description for this clip. '
+            'Return only valid JSON with string fields "title" and "description". '
+            'Keep the title under 90 characters. Make the description natural, '
+            'specific to the notes, and at most 400 characters; add up to three '
+            'relevant hashtags at the end. Do not invent facts. Clip notes: $notes',
+      },
+    ]);
+    final jsonStart = reply.indexOf('{');
+    final jsonEnd = reply.lastIndexOf('}');
+    if (jsonStart < 0 || jsonEnd <= jsonStart) {
+      throw const LinkUpAIException('AI could not format the title and description. Try again.');
+    }
+    try {
+      final decoded = jsonDecode(reply.substring(jsonStart, jsonEnd + 1));
+      if (decoded is! Map ||
+          decoded['title'] is! String ||
+          decoded['description'] is! String) {
+        throw const FormatException();
       }
-      final results = rawResults
-          .whereType<Map>()
-          .map(TavilySearchResult.fromJson)
-          .where((result) {
-            final uri = Uri.tryParse(result.url);
-            return uri != null &&
-                uri.host.isNotEmpty &&
-                (uri.scheme == 'https' || uri.scheme == 'http');
-          })
-          .toList(growable: false);
-      if (results.isEmpty) {
-        throw const LinkUpAIException(
-          'Tavily did not find any useful results. Try a different query.',
-        );
-      }
-      return results;
-    } on DioException catch (error) {
-      throw _toAIException(error);
+      final title = (decoded['title'] as String).trim();
+      final description = (decoded['description'] as String).trim();
+      if (title.isEmpty || description.isEmpty) throw const FormatException();
+      return GeneratedVideoMetadata(title: title, description: description);
+    } on FormatException {
+      throw const LinkUpAIException('AI could not format the title and description. Try again.');
+    }
+  }
+
+  Future<MagicHourVideoProject> generateVideo(String prompt) async {
+    final cleanedPrompt = prompt.trim();
+    if (cleanedPrompt.length < 5 || cleanedPrompt.length > 2000) {
+      throw const LinkUpAIException(
+        'Describe the video in 5 to 2000 characters.',
+      );
+    }
+    final result = await _invoke('generate-linkup-video', {
+      'action': 'create',
+      'prompt': cleanedPrompt,
+    });
+    return MagicHourVideoProject.fromJson(result);
+  }
+
+  Future<MagicHourVideoProject> getVideoStatus(String projectId) async {
+    final result = await _invoke('generate-linkup-video', {
+      'action': 'status',
+      'project_id': projectId,
+    });
+    return MagicHourVideoProject.fromJson(result);
+  }
+
+  Future<File> downloadGeneratedVideo(String url) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
+      throw const LinkUpAIException('Magic Hour returned an invalid video URL.');
+    }
+    final file = File(
+      '${Directory.systemTemp.path}${Platform.pathSeparator}'
+      'linkup_ai_${DateTime.now().microsecondsSinceEpoch}.mp4',
+    );
+    try {
+      await _dio.download(url, file.path);
+      return file;
+    } catch (_) {
+      if (await file.exists()) await file.delete();
+      throw const LinkUpAIException('Could not download the generated video. Try again.');
     }
   }
 
@@ -162,8 +176,7 @@ class LinkUpAIService {
         'generate-linkup-image',
         body: {'prompt': cleanedPrompt},
       );
-      final responseBytes = response.data;
-      final body = _decodeCloudflareResponse(responseBytes);
+      final body = _decodeCloudflareResponse(response.data);
       if (body is GeneratedAIImage) return body;
       final result = body is Map && body['result'] is Map
           ? body['result'] as Map
@@ -172,9 +185,7 @@ class LinkUpAIService {
           ? (result['image'] ?? result['imageBase64'])
           : null;
       if (imageBase64 is! String || imageBase64.isEmpty) {
-        throw const LinkUpAIException(
-          'Cloudflare did not return a generated image.',
-        );
+        throw const LinkUpAIException('The image generator returned no image.');
       }
 
       final dataUriMatch = RegExp(
@@ -189,12 +200,7 @@ class LinkUpAIService {
         mimeType: dataUriMatch?.group(1) ?? 'image/jpeg',
       );
     } on FunctionException catch (error) {
-      final details = error.details;
-      throw LinkUpAIException(
-        details is Map && details['error'] is String
-            ? details['error'] as String
-            : 'Image generation failed.',
-      );
+      throw LinkUpAIException(_functionError(error, fallback: 'Image generation failed.'));
     } on FormatException {
       throw const LinkUpAIException('The generated image could not be read.');
     }
@@ -214,58 +220,17 @@ class LinkUpAIService {
     return data;
   }
 
-  String? _messageText(dynamic content) {
-    if (content is String) return content;
-    if (content is List) {
-      return content
-          .whereType<Map>()
-          .map((part) => part['text'])
-          .whereType<String>()
-          .join();
+  String _functionError(FunctionException error, {String? fallback}) {
+    final details = error.details;
+    if (details is Map && details['error'] is String) {
+      return details['error'] as String;
     }
-    return null;
-  }
-
-  LinkUpAIException _toAIException(DioException error) {
-    dynamic data = error.response?.data;
-    if (data is List<int>) {
-      try {
-        data = jsonDecode(utf8.decode(data));
-      } on FormatException {
-        data = null;
-      }
+    if (details is String && details.trim().isNotEmpty) return details;
+    if (error.status == 401 || error.status == 403) {
+      return 'Sign in again to use LinkUp AI.';
     }
-    if (data is Map) {
-      final providerError = data['error'];
-      if (providerError is String) return LinkUpAIException(providerError);
-      if (providerError is Map && providerError['message'] is String) {
-        return LinkUpAIException(providerError['message'] as String);
-      }
-      final errors = data['errors'];
-      if (errors is List && errors.isNotEmpty && errors.first is Map) {
-        final message = (errors.first as Map)['message'];
-        if (message is String) return LinkUpAIException(message);
-      }
-      final detail = data['detail'];
-      if (detail is Map && detail['error'] is String) {
-        return LinkUpAIException(detail['error'] as String);
-      }
-      if (detail is String) return LinkUpAIException(detail);
-    }
-    if (error.response?.statusCode == 401 ||
-        error.response?.statusCode == 403) {
-      return const LinkUpAIException(
-        'The AI provider rejected its API credentials. Check the provider keys in .env.',
-      );
-    }
-    if (error.response?.statusCode == 429) {
-      return const LinkUpAIException(
-        'Too many requests. Please try again shortly.',
-      );
-    }
-    return const LinkUpAIException(
-      'AI is unavailable right now. Please try again.',
-    );
+    if (error.status == 429) return 'Too many requests. Try again shortly.';
+    return fallback ?? 'LinkUp AI is unavailable right now. Please try again.';
   }
 
   bool _looksLikeJpeg(Uint8List bytes) =>
@@ -307,6 +272,47 @@ class TavilySearchResult {
           : 'Web result',
       url: url is String ? url.trim() : '',
       content: content is String ? content.trim() : '',
+    );
+  }
+}
+
+class GeneratedVideoMetadata {
+  const GeneratedVideoMetadata({required this.title, required this.description});
+
+  final String title;
+  final String description;
+}
+
+class MagicHourVideoProject {
+  const MagicHourVideoProject({
+    required this.id,
+    required this.status,
+    this.videoUrl,
+    this.error,
+    this.creditsCharged,
+  });
+
+  final String id;
+  final String status;
+  final String? videoUrl;
+  final String? error;
+  final int? creditsCharged;
+
+  factory MagicHourVideoProject.fromJson(Map<String, dynamic> json) {
+    final id = json['id'];
+    final status = json['status'];
+    if (id is! String || id.trim().isEmpty ||
+        status is! String || status.trim().isEmpty) {
+      throw const LinkUpAIException('Magic Hour returned an invalid project.');
+    }
+    return MagicHourVideoProject(
+      id: id,
+      status: status,
+      videoUrl: json['video_url'] is String ? json['video_url'] as String : null,
+      error: json['error'] is String ? json['error'] as String : null,
+      creditsCharged: json['credits_charged'] is int
+          ? json['credits_charged'] as int
+          : null,
     );
   }
 }

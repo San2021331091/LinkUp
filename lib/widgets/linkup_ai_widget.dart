@@ -10,7 +10,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:vibely/controller/status_controller.dart';
 import 'package:vibely/screens/status_screen.dart';
-import 'package:vibely/screens/google_flow_screen.dart';
+import 'package:vibely/screens/ai_video_generator_screen.dart';
+import 'package:vibely/screens/upload_form.dart';
+import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/services/linkup_ai_service.dart';
 
 class LinkUpAIView extends StatefulWidget {
@@ -21,19 +23,22 @@ class LinkUpAIView extends StatefulWidget {
 }
 
 class _LinkUpAIViewState extends State<LinkUpAIView> {
-  static const _memoryKey = 'linkup_ai_chat_memory_v1';
+  static const _legacyMemoryKey = 'linkup_ai_chat_memory_v1';
 
   final LinkUpAIService _aiService = LinkUpAIService();
   final TextEditingController _chatInput = TextEditingController();
   final ScrollController _chatScrollController = ScrollController();
   final List<_ChatEntry> _chat = [];
   late final Future<void> _memoryLoadFuture;
+  late final String _memoryKey;
   bool _sendingMessage = false;
   bool _searchNextMessage = false;
 
   @override
   void initState() {
     super.initState();
+    final userId = SupabaseAuth.currentUserId;
+    _memoryKey = 'linkup_ai_chat_memory_v2_${userId.isEmpty ? 'guest' : userId}';
     _memoryLoadFuture = _loadMemory();
   }
 
@@ -110,12 +115,7 @@ class _LinkUpAIViewState extends State<LinkUpAIView> {
       final message = error.toString();
       setState(
         () => _chat.add(
-          _ChatEntry(
-            role: 'assistant',
-            text: message.contains('OPENROUTER_API_KEY is missing')
-                ? 'Add OPENROUTER_API_KEY to the app .env file to enable DeepSeek chat.'
-                : message,
-          ),
+          _ChatEntry(role: 'assistant', text: message),
         ),
       );
       await _persistMemory();
@@ -130,7 +130,8 @@ class _LinkUpAIViewState extends State<LinkUpAIView> {
   Future<void> _loadMemory() async {
     try {
       final preferences = await SharedPreferences.getInstance();
-      final saved = preferences.getString(_memoryKey);
+      final saved = preferences.getString(_memoryKey) ??
+          preferences.getString(_legacyMemoryKey);
       if (saved == null) return;
       final decoded = jsonDecode(saved);
       if (decoded is! List) return;
@@ -141,6 +142,10 @@ class _LinkUpAIViewState extends State<LinkUpAIView> {
           .toList(growable: false);
       if (!mounted || _chat.isNotEmpty || entries.isEmpty) return;
       setState(() => _chat.addAll(entries));
+      if (preferences.getString(_memoryKey) == null) {
+        await preferences.setString(_memoryKey, saved);
+        await preferences.remove(_legacyMemoryKey);
+      }
       _scrollChatToBottom();
     } catch (error) {
       debugPrint('Unable to restore LinkUp AI chat memory: $error');
@@ -212,8 +217,8 @@ class _LinkUpAIViewState extends State<LinkUpAIView> {
               ),
               subtitle: Text(
                 _aiService.isSearchConfigured
-                    ? 'Web search will be used for your next message'
-                    : 'Add TAVILY_API_KEY to .env to enable search',
+                    ? 'Use web results for your next message'
+                    : 'Sign in to search the web',
                 style: const TextStyle(color: Colors.white60),
               ),
               onTap: () => Navigator.of(ctx).pop<String>('search'),
@@ -239,11 +244,11 @@ class _LinkUpAIViewState extends State<LinkUpAIView> {
                 color: Color(0xFFB49BFF),
               ),
               title: const Text(
-                'Create a video with Google Flow',
+                'Generate a video',
                 style: TextStyle(color: Colors.white),
               ),
               subtitle: const Text(
-                'Open Flow inside LinkUp',
+                'Create a short video with Linkup AI',
                 style: TextStyle(color: Colors.white60),
               ),
               onTap: () => Navigator.of(ctx).pop<String>('video'),
@@ -271,7 +276,22 @@ class _LinkUpAIViewState extends State<LinkUpAIView> {
         if (mounted) await _postImageAsStatus(image);
       }
     } else if (action == 'video') {
-      Get.to(() => const GoogleFlowScreen());
+      final video = await Navigator.of(context).push<File>(
+        MaterialPageRoute(
+          builder: (_) => AiVideoGeneratorScreen(service: _aiService),
+        ),
+      );
+      if (video == null || !mounted) return;
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      if (mounted) {
+        await Get.to(
+          () => UploadForm(
+            videoFile: video,
+            videoPath: video.path,
+            ownsInput: true,
+          ),
+        );
+      }
     } else if (action == 'search') {
       setState(() => _searchNextMessage = true);
       Get.snackbar(
@@ -355,7 +375,7 @@ class _LinkUpAIViewState extends State<LinkUpAIView> {
                   SizedBox(width: 9),
                   Expanded(
                     child: Text(
-                      'Add OPENROUTER_API_KEY to .env. DeepSeek chat runs directly through OpenRouter.',
+                      'Sign in to use LinkUp AI and its generation tools.',
                       style: TextStyle(
                         color: Colors.white70,
                         fontSize: 12,

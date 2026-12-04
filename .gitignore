@@ -151,3 +151,7 @@ supabase/migrations/*
 !supabase/migrations/*.sql
 !supabase/functions/generate-linkup-image/
 !supabase/functions/generate-linkup-image/index.ts
+!supabase/functions/linkup-ai/
+!supabase/functions/linkup-ai/index.ts
+!supabase/functions/generate-linkup-video/
+!supabase/functions/generate-linkup-video/index.ts
