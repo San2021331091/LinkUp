@@ -35,6 +35,7 @@ dependencies:
   flutter_inappwebview: ^6.1.5
   permission_handler: ^12.0.1
   flutter_tts: ^4.2.5
+  speech_to_text: ^7.3.0
   crypto: ^3.0.7
   app_links: ^7.2.1
   flutter_sound: ^9.30.0
@@ -49,8 +50,9 @@ dev_dependencies:
 flutter: 
   uses-material-design: true
   assets:
-    - assets/.env.client
+    - assets/.env
     - assets/icon.png
+    - assets/default_avatar.png
 
 flutter_launcher_icons:
   android: true

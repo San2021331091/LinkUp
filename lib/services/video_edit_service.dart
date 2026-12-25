@@ -23,8 +23,13 @@ class VideoEditService {
     double originalVolume = 1,
     double musicVolume = 1,
     File? musicFile,
+    int musicTrimStartMs = 0,
+    int? musicTrimEndMs,
+    int musicDelayMs = 0,
     File? stickerFile,
+    File? backgroundFile,
     List<double>? colorMatrix,
+    List<({int startMs, int endMs, String transition})>? segments,
   }) async {
     if (!Platform.isAndroid) {
       throw UnsupportedError(
@@ -48,8 +53,21 @@ class VideoEditService {
       'originalVolume': originalVolume,
       'musicVolume': musicVolume,
       'musicPath': musicFile?.path,
+      'musicTrimStartMs': musicTrimStartMs,
+      'musicTrimEndMs': musicTrimEndMs,
+      'musicDelayMs': musicDelayMs,
       'stickerPath': stickerFile?.path,
+      'backgroundPath': backgroundFile?.path,
       'colorMatrix': colorMatrix,
+      'segments': segments
+          ?.map(
+            (s) => {
+              'startMs': s.startMs,
+              'endMs': s.endMs,
+              'transition': s.transition,
+            },
+          )
+          .toList(),
     });
 
     if (outputPath == null || outputPath.isEmpty) {

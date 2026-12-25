@@ -86,7 +86,7 @@ class StatusScreen extends StatelessWidget {
         );
       }),
       floatingActionButton: FloatingActionButton(
-        backgroundColor: const Color(0xFF7C5CFC),
+        backgroundColor: const Color(0xFF2563EB),
         onPressed: () => showComposeSheet(context, controller),
         child: const Icon(Icons.edit, color: Colors.white),
       ),
@@ -106,9 +106,9 @@ Future<void> showComposeSheet(
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: Colors.white,
+    backgroundColor: Colors.transparent,
     shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
     ),
     builder: (_) => _ComposeSheet(
       controller: controller,
@@ -264,14 +264,29 @@ class _ComposeSheetState extends State<_ComposeSheet> {
             minLines: 1,
             maxLines: 3,
             textCapitalization: TextCapitalization.sentences,
-            style: const TextStyle(color: Colors.black87),
+            style: const TextStyle(color: Colors.white),
             decoration: InputDecoration(
               hintText: hint,
+              hintStyle: TextStyle(
+                color: Colors.white.withValues(alpha: 0.4),
+              ),
               filled: true,
-              fillColor: Colors.grey.shade100,
+              fillColor: Colors.white.withValues(alpha: 0.07),
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide.none,
+                borderRadius: BorderRadius.circular(16),
+                borderSide: BorderSide(
+                  color: Colors.white.withValues(alpha: 0.12),
+                ),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(16),
+                borderSide: BorderSide(
+                  color: Colors.white.withValues(alpha: 0.12),
+                ),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(16),
+                borderSide: const BorderSide(color: Color(0xFF60A5FA)),
               ),
             ),
           ),
@@ -281,14 +296,18 @@ class _ComposeSheetState extends State<_ComposeSheet> {
             children: [
               TextButton(
                 onPressed: isBusy ? null : onCancel,
+                style: TextButton.styleFrom(foregroundColor: Colors.white70),
                 child: const Text('Cancel'),
               ),
               const SizedBox(width: 8),
               FilledButton.icon(
                 onPressed: isBusy ? null : onSubmit,
                 style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFF7C5CFC),
+                  backgroundColor: const Color(0xFF2563EB),
                   foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
                 ),
                 icon: isBusy
                     ? const SizedBox(
@@ -408,14 +427,26 @@ class _ComposeSheetState extends State<_ComposeSheet> {
         _pickedImage != null ||
         (_existingImageUrl != null && _existingImageUrl!.isNotEmpty);
 
-    return SingleChildScrollView(
-      child: Padding(
-        padding: EdgeInsets.only(
-          left: 16,
-          right: 16,
-          top: 16,
-          bottom: bottomInset + 16,
+    return Container(
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF0B1B3A), Color(0xFF081226), Color(0xFF122A52)],
         ),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        border: Border(
+          top: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+        ),
+      ),
+      child: SingleChildScrollView(
+        child: Padding(
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: 16,
+            bottom: bottomInset + 16,
+          ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -426,17 +457,24 @@ class _ComposeSheetState extends State<_ComposeSheet> {
                 height: 4,
                 margin: const EdgeInsets.only(bottom: 16),
                 decoration: BoxDecoration(
-                  color: Colors.grey.shade300,
-                  borderRadius: BorderRadius.circular(2),
+                  color: Colors.white.withValues(alpha: 0.28),
+                  borderRadius: BorderRadius.circular(99),
                 ),
               ),
             ),
             Text(
               _isEditing ? 'Edit Status' : 'New Status',
-              style: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-                color: Colors.black,
+              style: GoogleFonts.poppins(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                color: Colors.white,
+              ),
+            ),
+            Text(
+              'Share a thought or image with your community',
+              style: GoogleFonts.poppins(
+                fontSize: 12.5,
+                color: Colors.white70,
               ),
             ),
             const SizedBox(height: 12),
@@ -459,11 +497,14 @@ class _ComposeSheetState extends State<_ComposeSheet> {
                     : 'Write with Linkup AI',
               ),
               style: OutlinedButton.styleFrom(
-                foregroundColor: const Color(0xFF7C5CFC),
+                foregroundColor: const Color(0xFF93C5FD),
+                backgroundColor: Colors.white.withValues(alpha: 0.05),
                 minimumSize: const Size(double.infinity, 44),
-                side: BorderSide(color: Colors.deepPurple.shade100),
+                side: BorderSide(
+                  color: const Color(0xFF60A5FA).withValues(alpha: 0.35),
+                ),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(16),
                 ),
               ),
             ),
@@ -486,15 +527,29 @@ class _ComposeSheetState extends State<_ComposeSheet> {
               minLines: 3,
               enabled: !_isGeneratingStatus && !_isGeneratingImage,
               textCapitalization: TextCapitalization.sentences,
-              style: const TextStyle(color: Colors.black87, fontSize: 16),
+              style: const TextStyle(color: Colors.white, fontSize: 16),
               decoration: InputDecoration(
                 hintText: "What's on your mind?",
-                hintStyle: TextStyle(color: Colors.grey.shade500),
+                hintStyle: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.4),
+                ),
                 filled: true,
-                fillColor: Colors.grey.shade100,
+                fillColor: Colors.white.withValues(alpha: 0.07),
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: BorderSide(
+                    color: Colors.white.withValues(alpha: 0.12),
+                  ),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: BorderSide(
+                    color: Colors.white.withValues(alpha: 0.12),
+                  ),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: const BorderSide(color: Color(0xFF60A5FA)),
                 ),
               ),
             ),
@@ -546,11 +601,14 @@ class _ComposeSheetState extends State<_ComposeSheet> {
                     : _pickImage,
                 icon: const Icon(Icons.image_outlined),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFF7C5CFC),
+                  foregroundColor: Colors.white,
+                  backgroundColor: Colors.white.withValues(alpha: 0.05),
                   minimumSize: const Size(double.infinity, 48),
-                  side: BorderSide(color: Colors.grey.shade300),
+                  side: BorderSide(
+                    color: Colors.white.withValues(alpha: 0.22),
+                  ),
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(16),
                   ),
                 ),
                 label: const Text('Add image'),
@@ -574,11 +632,14 @@ class _ComposeSheetState extends State<_ComposeSheet> {
                     : 'Generate image with LinkUp AI',
               ),
               style: OutlinedButton.styleFrom(
-                foregroundColor: const Color(0xFF7C5CFC),
+                foregroundColor: const Color(0xFF93C5FD),
+                backgroundColor: Colors.white.withValues(alpha: 0.05),
                 minimumSize: const Size(double.infinity, 44),
-                side: BorderSide(color: Colors.deepPurple.shade100),
+                side: BorderSide(
+                  color: const Color(0xFF60A5FA).withValues(alpha: 0.35),
+                ),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(16),
                 ),
               ),
             ),
@@ -608,10 +669,11 @@ class _ComposeSheetState extends State<_ComposeSheet> {
                     ? null
                     : _submit,
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF7C5CFC),
-                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  backgroundColor: const Color(0xFF2563EB),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 15),
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(16),
                   ),
                 ),
                 child: _isPosting
@@ -628,11 +690,13 @@ class _ComposeSheetState extends State<_ComposeSheet> {
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 16,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
               ),
             ),
           ],
+          ),
         ),
       ),
     );

@@ -7,6 +7,7 @@ class JamendoTrack {
     required this.license,
     required this.permalink,
     required this.isDownloadable,
+    this.previewUrl,
   });
 
   final String id;
@@ -16,6 +17,7 @@ class JamendoTrack {
   final String license;
   final String permalink;
   final bool isDownloadable;
+  final String? previewUrl;
 
   bool get canBeAddedToVideo =>
       id.isNotEmpty && isDownloadable && _hasReuseLicense(license);
@@ -32,8 +34,11 @@ class JamendoTrack {
   }
 
   factory JamendoTrack.fromJson(Map<String, dynamic> json) {
-    final rawDuration = json['duration'];
-    final rawDownloadable = json['audiodownload_allowed'];
+    // Accepts both Jamendo's raw shape and the LinkUp API's normalized
+    // music search shape.
+    final rawDuration = json['duration'] ?? json['duration_seconds'];
+    final rawDownloadable =
+        json['audiodownload_allowed'] ?? json['downloadable'];
     final licenseUrl = json['license_ccurl']?.toString().trim() ?? '';
     final license = licenseUrl.isEmpty
         ? (json['license']?.toString().trim() ?? '')
@@ -42,17 +47,21 @@ class JamendoTrack {
     return JamendoTrack(
       id: json['id']?.toString() ?? '',
       title: (json['name'] ?? json['title'])?.toString().trim() ?? '',
-      artist: (json['artist_name'] ?? json['user']?['name'])
-              ?.toString()
-              .trim()
-              .isNotEmpty ==
-          true
-          ? (json['artist_name'] ?? json['user']?['name']).toString().trim()
+      artist:
+          (json['artist_name'] ?? json['artist'] ?? json['user']?['name'])
+                  ?.toString()
+                  .trim()
+                  .isNotEmpty ==
+              true
+          ? (json['artist_name'] ?? json['artist'] ?? json['user']?['name'])
+                .toString()
+                .trim()
           : 'Unknown artist',
       durationSeconds: rawDuration is num ? rawDuration.toInt() : 0,
       license: license,
       permalink: (json['shareurl'] ?? json['permalink'])?.toString() ?? '',
       isDownloadable: rawDownloadable == true || rawDownloadable == 1,
+      previewUrl: (json['preview_url'] ?? json['audio'])?.toString(),
     );
   }
 

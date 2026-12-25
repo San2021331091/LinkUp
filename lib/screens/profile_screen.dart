@@ -1,16 +1,27 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:get/get.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/controller/profile_controller.dart';
+import 'package:vibely/controller/upload_controller.dart';
+import 'package:vibely/controller/video_feed_controller.dart';
+import 'package:vibely/models/video.dart';
 import 'package:vibely/screens/admin_panel_screen.dart';
+import 'package:vibely/screens/following_video_screen.dart';
+import 'package:vibely/screens/for_you_video_screen.dart';
 import 'package:vibely/screens/creator_screens.dart';
 import 'package:vibely/screens/live_stream_screen.dart';
+import 'package:vibely/services/linkup_ai_service.dart';
 import 'package:vibely/services/linkup_deep_link_service.dart';
+import 'package:vibely/services/video_download_service.dart';
+import 'package:vibely/utils/img_upload.dart';
 import 'package:vibely/utils/url_opener.dart';
 import 'package:vibely/widgets/video_player_item.dart';
 import 'package:vibely/widgets/video_post_edit_dialog.dart';
@@ -27,6 +38,31 @@ class ProfileScreen extends StatefulWidget {
 class _ProfileScreenState extends State<ProfileScreen> {
   late ProfileController controller;
   late final String currentUserId;
+  final Set<String> _downloadingVideoIds = {};
+
+  Future<void> _downloadVideo(Video video) async {
+    final id = video.id ?? '';
+    if (id.isEmpty || _downloadingVideoIds.contains(id)) return;
+    setState(() => _downloadingVideoIds.add(id));
+    try {
+      await VideoDownloadService.instance.download(video);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Video downloaded. Find it in Downloads.'),
+          ),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not download this video: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _downloadingVideoIds.remove(id));
+    }
+  }
 
   static String get _profileLinkBaseUrl {
     final configured = dotenv.isInitialized
@@ -74,11 +110,30 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
+  /// Tapping any video on a profile goes directly to the For You screen
+  /// with that video post first (like/comment/share included), instead of
+  /// opening a bare video player.
+  void _openVideoInForYou(Video video) {
+    final feed = Get.isRegistered<VideoFeedController>()
+        ? Get.find<VideoFeedController>()
+        : Get.put(VideoFeedController());
+    feed.openVideoInForYou(video);
+    Get.to(
+      () => ForYouVideoScreen(
+        onSwitchToFollowing: () => Get.to(
+          () => FollowingVideoScreen(onSwitchToForYou: () => Get.back()),
+        ),
+      ),
+    );
+  }
+
   Future<void> _editOwnVideo({
     required String videoId,
     required String title,
     required String description,
     required DateTime? createdAt,
+    String audioTrackName = '',
+    String? thumbnailUrl,
   }) async {
     if (currentUserId.isEmpty || currentUserId != widget.userId) return;
     final result = await showDialog<VideoPostEditResult>(
@@ -86,6 +141,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
       builder: (_) => VideoPostEditDialog(
         title: title,
         description: description,
+        audioTrackName: audioTrackName,
+        thumbnailUrl: thumbnailUrl,
         createdAt: createdAt?.toLocal() ?? DateTime.now(),
       ),
     );
@@ -95,10 +152,32 @@ class _ProfileScreenState extends State<ProfileScreen> {
       return;
     }
     try {
+      String? newVideoUrl;
+      String? newThumbnailUrl;
+      final replacement = result.replacementVideoPath;
+      if (replacement != null) {
+        Get.snackbar(
+          'Uploading new video',
+          'Please wait, the post updates when the upload finishes.',
+          duration: const Duration(seconds: 8),
+        );
+        final uploader = Get.isRegistered<UploadController>()
+            ? Get.find<UploadController>()
+            : Get.put(UploadController());
+        final uploaded = await uploader.uploadVideoWithThumbnail(
+          '${videoId}_v${DateTime.now().millisecondsSinceEpoch}',
+          replacement,
+        );
+        newVideoUrl = uploaded['videoUrl'];
+        newThumbnailUrl = uploaded['thumbnailUrl'];
+      }
       await controller.updateOwnVideo(
         videoId: videoId,
         title: result.title,
         description: result.description,
+        audioTrackName: result.audioTrackName,
+        videoUrl: newVideoUrl,
+        thumbnailUrl: newThumbnailUrl,
         createdAt: result.createdAt,
       );
       Get.snackbar('Saved', 'Your video post was updated.');
@@ -191,77 +270,668 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final twController = TextEditingController(text: user.twitter ?? '');
 
     final ytController = TextEditingController(text: user.youtube ?? '');
+    final aiPromptController = TextEditingController();
+    GeneratedAIImage? generatedImage;
+    var generatingImage = false;
+    var uploadingImage = false;
+    var aiStyle = 'clean digital portrait';
+    String? aiError;
+    File? pickedPhoto;
+    var uploadingPhoto = false;
+    String? photoError;
+    var savingProfile = false;
 
-    Get.dialog(
-      AlertDialog(
-        title: Text(
-          "Edit Profile",
-          style: GoogleFonts.acme(
-            fontSize: 20,
-            color: Colors.white,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            children: [
-              _buildTextField("Name", nameController),
-              _buildTextField("Image URL", imageController),
-              _buildTextField("Facebook", fbController),
-              _buildTextField("Instagram", instaController),
-              _buildTextField("Twitter", twController),
-              _buildTextField("YouTube", ytController),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Get.back(),
-            child: Text(
-              "Cancel",
-              style: GoogleFonts.acme(
-                fontSize: 20,
-                color: Colors.white,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-          TextButton(
-            onPressed: () {
-              controller.updateProfile(
-                name: nameController.text,
-                image: imageController.text,
-                facebook: fbController.text,
-                instagram: instaController.text,
-                twitter: twController.text,
-                youtube: ytController.text,
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) {
+          Future<void> pickProfilePhoto(ImageSource source) async {
+            if (uploadingPhoto) return;
+            final picked = await ImagePicker().pickImage(
+              source: source,
+              imageQuality: 85,
+              maxWidth: 1024,
+              maxHeight: 1024,
+            );
+            if (picked == null) return;
+            final file = File(picked.path);
+            setDialogState(() {
+              pickedPhoto = file;
+              uploadingPhoto = true;
+              photoError = null;
+            });
+            final url = await uploadImageToImgBB(file);
+            setDialogState(() {
+              uploadingPhoto = false;
+              if (url == null) {
+                photoError =
+                    'Photo upload failed. Check your connection and try again.';
+              } else {
+                imageController.text = url;
+                photoError = null;
+              }
+            });
+            if (url != null) {
+              Get.snackbar(
+                'Profile photo uploaded',
+                'Tap Save changes to use this photo.',
               );
+            }
+          }
 
-              Get.back();
-            },
-            child: Text(
-              "Save",
-              style: GoogleFonts.acme(
-                fontSize: 20,
-                color: Colors.white,
-                fontWeight: FontWeight.w600,
+          final previewUrl = imageController.text.trim();
+          return Container(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(dialogContext).size.height * 0.92,
+            ),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xFF0B1B3A),
+                  Color(0xFF081226),
+                  Color(0xFF122A52),
+                ],
+              ),
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(28),
+              ),
+              border: Border(
+                top: BorderSide(
+                  color: Colors.white.withValues(alpha: 0.14),
+                ),
               ),
             ),
-          ),
-        ],
+            child: SafeArea(
+              top: false,
+              child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(
+                  20,
+                  12,
+                  20,
+                  20 + MediaQuery.of(dialogContext).viewInsets.bottom,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 44,
+                        height: 5,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.28),
+                          borderRadius: BorderRadius.circular(99),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Edit Profile',
+                                style: GoogleFonts.poppins(
+                                  color: Colors.white,
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              Text(
+                                'Update your photo, name and social links',
+                                style: GoogleFonts.poppins(
+                                  color: Colors.white70,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () =>
+                              Navigator.of(dialogContext).pop(),
+                          icon: const Icon(
+                            Icons.close_rounded,
+                            color: Colors.white70,
+                          ),
+                        ),
+                      ],
+                    ),
+                    _editSectionTitle(
+                      'Profile photo',
+                      Icons.account_circle_outlined,
+                    ),
+                    Center(
+                      child: Stack(
+                        children: [
+                          Container(
+                            width: 118,
+                            height: 118,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: const Color(0xFF60A5FA),
+                                width: 3,
+                              ),
+                              color: const Color(0xFF16294D),
+                            ),
+                            child: ClipOval(
+                              child: pickedPhoto != null
+                                  ? Image.file(pickedPhoto!, fit: BoxFit.cover)
+                                  : generatedImage != null
+                                  ? Image.memory(
+                                      generatedImage!.bytes,
+                                      fit: BoxFit.cover,
+                                    )
+                                  : previewUrl.startsWith('http')
+                                  ? Image.network(
+                                      previewUrl,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, _, _) => const Icon(
+                                        Icons.person_rounded,
+                                        color: Colors.white70,
+                                        size: 52,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.person_rounded,
+                                      color: Colors.white70,
+                                      size: 52,
+                                    ),
+                            ),
+                          ),
+                          Positioned(
+                            right: 2,
+                            bottom: 2,
+                            child: Material(
+                              color: const Color(0xFF2563EB),
+                              shape: const CircleBorder(),
+                              child: IconButton(
+                                tooltip: 'Upload profile photo',
+                                onPressed: uploadingPhoto
+                                    ? null
+                                    : () => pickProfilePhoto(
+                                        ImageSource.gallery,
+                                      ),
+                                icon: uploadingPhoto
+                                    ? const SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Colors.white,
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.photo_camera_rounded,
+                                        color: Colors.white,
+                                        size: 19,
+                                      ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: uploadingPhoto
+                                ? null
+                                : () =>
+                                      pickProfilePhoto(ImageSource.gallery),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF2563EB),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 13,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                            ),
+                            icon: const Icon(
+                              Icons.upload_rounded,
+                              size: 19,
+                            ),
+                            label: Text(
+                              uploadingPhoto
+                                  ? 'Uploading…'
+                                  : 'Upload photo',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: uploadingPhoto
+                                ? null
+                                : () =>
+                                      pickProfilePhoto(ImageSource.camera),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              side: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.25),
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 13,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                            ),
+                            icon: const Icon(
+                              Icons.camera_alt_outlined,
+                              size: 19,
+                            ),
+                            label: const Text('Camera'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (photoError != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        photoError!,
+                        style: const TextStyle(
+                          color: Colors.redAccent,
+                          fontSize: 12,
+                        ),
+                      ),
+               
+                    ],
+                
+                    const SizedBox(height: 22),
+                    _buildTextField(
+                      'Or paste image link',
+                      imageController,
+                      icon: Icons.link_rounded,
+                      hint: 'https://…',
+                      keyboardType: TextInputType.url,
+                    ),
+                    _editSectionTitle('Basic info', Icons.person_outline),
+                    _buildTextField(
+                      'Name',
+                      nameController,
+                      icon: Icons.badge_outlined,
+                    ),
+                _editSectionTitle(
+                  'Generate with LinkUp AI',
+                  Icons.auto_awesome_rounded,
+                ),
+                _buildTextField(
+                  'Describe your profile image',
+                  aiPromptController,
+                  icon: Icons.auto_awesome_outlined,
+                  hint: 'A smiling creator portrait…',
+                ),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    for (final style in const [
+                      'clean digital portrait',
+                      'anime avatar',
+                      '3D cartoon avatar',
+                      'photorealistic portrait',
+                      'cyberpunk portrait',
+                    ])
+                      ChoiceChip(
+                        label: Text(
+                          style,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: aiStyle == style
+                                ? Colors.white
+                                : Colors.white70,
+                          ),
+                        ),
+                        selected: aiStyle == style,
+                        selectedColor: const Color(0xFF2563EB),
+                        backgroundColor: Colors.white.withValues(alpha: 0.07),
+                        side: BorderSide(
+                          color: Colors.white.withValues(alpha: 0.14),
+                        ),
+                        showCheckmark: false,
+                        onSelected: (_) =>
+                            setDialogState(() => aiStyle = style),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                if (generatedImage != null) ...[
+                  Center(
+                    child: ClipOval(
+                      child: Image.memory(
+                        generatedImage!.bytes,
+                        width: 110,
+                        height: 110,
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                if (aiError != null) ...[
+                  Text(
+                    aiError!,
+                    style: const TextStyle(color: Colors.redAccent, fontSize: 12),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: generatingImage
+                            ? null
+                            : () async {
+                                setDialogState(() {
+                                  generatingImage = true;
+                                  aiError = null;
+                                });
+                                try {
+                                  final image = await LinkUpAIService()
+                                      .generateProfileImage(
+                                        aiPromptController.text,
+                                        style: aiStyle,
+                                      );
+                                  setDialogState(
+                                    () => generatedImage = image,
+                                  );
+                                } catch (error) {
+                                  setDialogState(
+                                    () => aiError = error.toString(),
+                                  );
+                                } finally {
+                                  setDialogState(
+                                    () => generatingImage = false,
+                                  );
+                                }
+                              },
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFF2563EB),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 13),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                        ),
+                        icon: generatingImage
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.auto_awesome_rounded, size: 18),
+                        label: Text(
+                          generatedImage == null ? 'Generate' : 'Regenerate',
+                        ),
+                      ),
+                    ),
+                    if (generatedImage != null) ...[
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: FilledButton(
+                          onPressed: uploadingImage
+                              ? null
+                              : () async {
+                                  setDialogState(
+                                    () => uploadingImage = true,
+                                  );
+                                  final url = await uploadImageBytesToImgBB(
+                                    generatedImage!.bytes,
+                                  );
+                                  setDialogState(() {
+                                    uploadingImage = false;
+                                    if (url == null) {
+                                      aiError =
+                                          'Could not upload the generated image.';
+                                    } else {
+                                      imageController.text = url;
+                                      aiError = null;
+                                    }
+                                  });
+                                  if (url != null) {
+                                    Get.snackbar(
+                                      'Profile image ready',
+                                      'Tap Save to use the generated image.',
+                                    );
+                                  }
+                                },
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF7C3AED),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 13),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                          ),
+                          child: Text(
+                            uploadingImage ? 'Uploading…' : 'Use this image',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                _editSectionTitle('Social links', Icons.link_rounded),
+                _buildTextField(
+                  'Facebook',
+                  fbController,
+                  icon: Icons.facebook_rounded,
+                  hint: 'facebook.com/yourname',
+                  keyboardType: TextInputType.url,
+                ),
+                _buildTextField(
+                  'Instagram',
+                  instaController,
+                  icon: Icons.camera_alt_outlined,
+                  hint: 'instagram.com/yourname',
+                  keyboardType: TextInputType.url,
+                ),
+                _buildTextField(
+                  'Twitter / X',
+                  twController,
+                  icon: Icons.alternate_email_rounded,
+                  hint: 'x.com/yourname',
+                  keyboardType: TextInputType.url,
+                ),
+                _buildTextField(
+                  'YouTube',
+                  ytController,
+                  icon: Icons.play_circle_outline_rounded,
+                  hint: 'youtube.com/@yourchannel',
+                  keyboardType: TextInputType.url,
+                ),
+                    const SizedBox(height: 22),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: savingProfile
+                                ? null
+                                : () => Navigator.of(dialogContext).pop(),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white70,
+                              side: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.22),
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 14,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                            ),
+                            child: const Text('Cancel'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          flex: 2,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: const LinearGradient(
+                                colors: [
+                                  Color(0xFF2563EB),
+                                  Color(0xFF7C3AED),
+                                ],
+                              ),
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            child: Material(
+                              color: Colors.transparent,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(16),
+                                onTap:
+                                    savingProfile ||
+                                        uploadingPhoto ||
+                                        generatingImage ||
+                                        uploadingImage
+                                    ? null
+                                    : () async {
+                                        setDialogState(
+                                          () => savingProfile = true,
+                                        );
+                                        await controller.updateProfile(
+                                          name: nameController.text.trim(),
+                                          image: imageController.text.trim(),
+                                          facebook: fbController.text.trim(),
+                                          instagram: instaController.text
+                                              .trim(),
+                                          twitter: twController.text.trim(),
+                                          youtube: ytController.text.trim(),
+                                        );
+                                        if (dialogContext.mounted) {
+                                          Navigator.of(dialogContext).pop();
+                                        }
+                                      },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 14,
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      if (savingProfile)
+                                        const SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: Colors.white,
+                                          ),
+                                        )
+                                      else
+                                        const Icon(
+                                          Icons.check_rounded,
+                                          color: Colors.white,
+                                          size: 19,
+                                        ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        savingProfile
+                                            ? 'Saving…'
+                                            : 'Save changes',
+                                        style: GoogleFonts.poppins(
+                                          color: Colors.white,
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
       ),
     );
   }
 
-  Widget _buildTextField(String label, TextEditingController c) {
+  Widget _buildTextField(
+    String label,
+    TextEditingController c, {
+    IconData? icon,
+    String? hint,
+    TextInputType? keyboardType,
+  }) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 5),
       child: TextField(
         controller: c,
+        keyboardType: keyboardType,
+        style: GoogleFonts.poppins(color: Colors.white, fontSize: 14),
         decoration: InputDecoration(
           labelText: label,
-          border: const OutlineInputBorder(),
+          hintText: hint,
+          labelStyle: GoogleFonts.poppins(
+            color: Colors.white70,
+            fontSize: 13,
+          ),
+          hintStyle: GoogleFonts.poppins(
+            color: Colors.white.withValues(alpha: 0.35),
+            fontSize: 13,
+          ),
+          prefixIcon: icon == null
+              ? null
+              : Icon(icon, color: const Color(0xFF60A5FA), size: 20),
+          filled: true,
+          fillColor: Colors.white.withValues(alpha: 0.07),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(16),
+            borderSide: BorderSide(
+              color: Colors.white.withValues(alpha: 0.12),
+            ),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(16),
+            borderSide: BorderSide(
+              color: Colors.white.withValues(alpha: 0.12),
+            ),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(16),
+            borderSide: const BorderSide(color: Color(0xFF60A5FA)),
+          ),
         ),
+      ),
+    );
+  }
+
+  Widget _editSectionTitle(String title, IconData icon) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 18, bottom: 8),
+      child: Row(
+        children: [
+          Icon(icon, color: const Color(0xFF60A5FA), size: 18),
+          const SizedBox(width: 8),
+          Text(
+            title,
+            style: GoogleFonts.poppins(
+              color: Colors.white,
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -366,8 +1036,23 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         const SizedBox(height: 20),
-                        // Avatar
-                        Container(
+                        // Avatar (tap your own photo to edit/upload)
+                        GestureDetector(
+                          onTap: () {
+                            final stream = controller.activeLive.isEmpty
+                                ? null
+                                : controller.activeLive.first;
+                            if (stream != null && !isMe) {
+                              Get.to(
+                                () => LiveStreamViewerScreen(stream: stream),
+                              );
+                            } else if (isMe) {
+                              _openEditModal();
+                            }
+                          },
+                          child: Stack(
+                            children: [
+                              Container(
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
                             border: Border.all(color: Colors.white, width: 3),
@@ -392,6 +1077,58 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                     color: Colors.white70,
                                   )
                                 : null,
+                          ),
+                              ),
+                              if (isMe)
+                                Positioned(
+                                  right: 0,
+                                  bottom: 0,
+                                  child: Container(
+                                    padding: const EdgeInsets.all(6),
+                                    decoration: const BoxDecoration(
+                                      color: Color(0xFF2563EB),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: const Icon(
+                                      Icons.photo_camera_rounded,
+                                      color: Colors.white,
+                                      size: 15,
+                                    ),
+                                  ),
+                                ),
+                              Obx(
+                                () => controller.activeLive.isEmpty
+                                    ? const SizedBox.shrink()
+                                    : Positioned(
+                                        left: 0,
+                                        bottom: 0,
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 7,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFFF3E67),
+                                            borderRadius: BorderRadius.circular(
+                                              99,
+                                            ),
+                                            border: Border.all(
+                                              color: Colors.white,
+                                              width: 1.5,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            'LIVE',
+                                            style: GoogleFonts.poppins(
+                                              color: Colors.white,
+                                              fontSize: 9,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                              ),
+                            ],
                           ),
                         ),
                         const SizedBox(height: 10),
@@ -425,6 +1162,105 @@ class _ProfileScreenState extends State<ProfileScreen> {
               child: Column(
                 children: [
                   const SizedBox(height: 20),
+
+                  // ── Live now (Facebook-style, at the top) ─────
+                  Obx(() {
+                    final stream = controller.activeLive.isEmpty
+                        ? null
+                        : controller.activeLive.first;
+                    if (stream == null) return const SizedBox.shrink();
+                    return Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                      child: GestureDetector(
+                        onTap: isMe
+                            ? null
+                            : () => Get.to(
+                                () => LiveStreamViewerScreen(stream: stream),
+                              ),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 14,
+                          ),
+                          decoration: BoxDecoration(
+                            gradient: const LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [Color(0xFFFF3E67), Color(0xFF7F1D3A)],
+                            ),
+                            borderRadius: BorderRadius.circular(18),
+                            boxShadow: [
+                              BoxShadow(
+                                color: const Color(
+                                  0xFFFF3E67,
+                                ).withValues(alpha: 0.3),
+                                blurRadius: 16,
+                                offset: const Offset(0, 6),
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(99),
+                                ),
+                                child: Text(
+                                  '● LIVE',
+                                  style: GoogleFonts.poppins(
+                                    color: const Color(0xFFFF3E67),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      stream['title']?.toString() ??
+                                          'Live stream',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: GoogleFonts.poppins(
+                                        color: Colors.white,
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    Text(
+                                      isMe
+                                          ? 'You are live now'
+                                          : 'Tap to watch — no code needed',
+                                      style: GoogleFonts.poppins(
+                                        color: Colors.white.withValues(
+                                          alpha: 0.85,
+                                        ),
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (!isMe)
+                                const Icon(
+                                  Icons.play_circle_fill_rounded,
+                                  color: Colors.white,
+                                  size: 34,
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
 
                   // ── Stats row ─────────────────────────────────
                   Padding(
@@ -589,79 +1425,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                   ),
 
-                  const SizedBox(height: 60),
+                  const SizedBox(height: 36),
                   // ── Videos section ────────────────────────────
-                  Obx(() {
-                    final stream = controller.activeLive.isEmpty
-                        ? null
-                        : controller.activeLive.first;
-                    if (stream == null) return const SizedBox.shrink();
-                    return Container(
-                      margin: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 12,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFF3E67).withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(15),
-                        border: Border.all(
-                          color: const Color(0xFFFF647F).withValues(alpha: 0.35),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 9,
-                              vertical: 5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFFF3E67),
-                              borderRadius: BorderRadius.circular(30),
-                            ),
-                            child: Text(
-                              'LIVE',
-                              style: GoogleFonts.poppins(
-                                color: Colors.white,
-                                fontSize: 9,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              stream['title']?.toString() ?? 'Live stream',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: GoogleFonts.poppins(
-                                color: Colors.white,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          if (isMe)
-                            Text(
-                              'You are live',
-                              style: GoogleFonts.poppins(
-                                color: Colors.white70,
-                                fontSize: 10,
-                              ),
-                            )
-                          else
-                            TextButton.icon(
-                              onPressed: () => Get.to(
-                                () => LiveStreamViewerScreen(stream: stream),
-                              ),
-                              icon: const Icon(Icons.play_arrow_rounded),
-                              label: const Text('Join'),
-                            ),
-                        ],
-                      ),
-                    );
-                  }),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Row(
@@ -755,31 +1520,44 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   videoId: video.id ?? "",
                                   thumbnailUrl: video.thumbnailUrl,
                                   previewOnly: true,
-                                  onPreviewTap: () {
-                                    Get.to(
-                                      () => Scaffold(
-                                        backgroundColor: Colors.black,
-                                        appBar: AppBar(
-                                          backgroundColor: Colors.transparent,
-                                          elevation: 0,
-                                          title: Text(
-                                            video.artistSongName ?? "Video",
-                                            style: GoogleFonts.poppins(
+                                  onPreviewTap: () =>
+                                      _openVideoInForYou(video),
+                                ),
+                                // Download option on every profile video.
+                                Positioned(
+                                  bottom: 4,
+                                  right: 4,
+                                  child: Material(
+                                    color: Colors.black54,
+                                    shape: const CircleBorder(),
+                                    child: IconButton(
+                                      tooltip: 'Download video',
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed:
+                                          _downloadingVideoIds.contains(
+                                            video.id,
+                                          )
+                                          ? null
+                                          : () => _downloadVideo(video),
+                                      icon:
+                                          _downloadingVideoIds.contains(
+                                            video.id,
+                                          )
+                                          ? const SizedBox(
+                                              width: 18,
+                                              height: 18,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: Colors.white,
+                                              ),
+                                            )
+                                          : const Icon(
+                                              Icons.download_rounded,
                                               color: Colors.white,
-                                              fontSize: 16,
+                                              size: 20,
                                             ),
-                                          ),
-                                        ),
-                                        extendBodyBehindAppBar: true,
-                                        body: VideoPlayerItem(
-                                          videoUrl: video.videoUrl ?? "",
-                                          videoId: video.id ?? "",
-                                          thumbnailUrl: video.thumbnailUrl,
-                                          showProgressBar: true,
-                                        ),
-                                      ),
-                                    );
-                                  },
+                                    ),
+                                  ),
                                 ),
                                 if (isMe)
                                   Positioned(
@@ -800,7 +1578,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                               videoId: video.id ?? '',
                                               title: video.artistSongName ?? '',
                                               description:
-                                                  video.descriptionTags ?? '',
+                                                  video.cleanDescription,
+                                              audioTrackName:
+                                                  video.feedAudioTrackName ??
+                                                  '',
+                                              thumbnailUrl:
+                                                  video.thumbnailUrl,
                                               createdAt: video.createdAt,
                                             );
                                           } else if (action == 'delete') {

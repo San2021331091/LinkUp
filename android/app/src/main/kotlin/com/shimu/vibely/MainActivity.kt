@@ -13,7 +13,9 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.audio.SpeedProvider
+import androidx.media3.effect.AlphaScale
 import androidx.media3.effect.RgbMatrix
+import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.SpeedChangeEffect
 import android.net.Uri
 import android.os.Build
@@ -183,7 +185,13 @@ class MainActivity : FlutterActivity() {
         val originalVolume = (call.argument<Number>("originalVolume")?.toFloat() ?: 1f).coerceIn(0f, 1f)
         val musicVolume = (call.argument<Number>("musicVolume")?.toFloat() ?: 1f).coerceIn(0f, 1f)
         val musicFile = call.argument<String>("musicPath")?.let(::File)
+        val musicTrimStartMs = (call.argument<Number>("musicTrimStartMs")?.toLong() ?: 0L)
+            .coerceAtLeast(0L)
+        val musicTrimEndMs = call.argument<Number>("musicTrimEndMs")?.toLong()
+        val musicDelayMs = (call.argument<Number>("musicDelayMs")?.toLong() ?: 0L)
+            .coerceIn(0L, 60_000L)
         val stickerPath = call.argument<String>("stickerPath")
+        val backgroundPath = call.argument<String>("backgroundPath")
         val colorMatrix = call.argument<List<Number>>("colorMatrix")
         val overlayPath = call.argument<String>("overlayPath")
         val overlayType = call.argument<String>("overlayType")
@@ -208,17 +216,28 @@ class MainActivity : FlutterActivity() {
             return
         }
 
+        // CapCut-style split segments: each range becomes one item in
+        // the sequence, exported back-to-back in order. Falls back to
+        // the single trim range when no segments are supplied.
+        val segmentRanges = (call.argument<List<Map<String, Any>>>("segments")
+            ?.mapNotNull { segment ->
+                val segmentStart = (segment["startMs"] as? Number)?.toLong()
+                    ?: return@mapNotNull null
+                val segmentEnd = (segment["endMs"] as? Number)?.toLong()
+                    ?: return@mapNotNull null
+                val transition = segment["transition"] as? String ?: "none"
+                if (segmentEnd > segmentStart) {
+                    Triple(segmentStart, segmentEnd, transition)
+                } else {
+                    null
+                }
+            }
+            ?.takeIf { it.isNotEmpty() }
+            ?: listOf(Triple(startMs, endMs, "none")))
+
         val outputFile = File(cacheDir, "edited_${UUID.randomUUID()}.mp4")
         pendingVideoEditResult = result
         try {
-            val clipping = MediaItem.ClippingConfiguration.Builder()
-                .setStartPositionMs(startMs)
-                .setEndPositionMs(endMs)
-                .build()
-            val sourceItem = MediaItem.Builder()
-                .setUri(Uri.fromFile(videoFile))
-                .setClippingConfiguration(clipping)
-                .build()
 
             val videoEffects = mutableListOf<androidx.media3.common.Effect>()
             val audioEffects = volumeEffects(originalVolume).toMutableList()
@@ -236,7 +255,19 @@ class MainActivity : FlutterActivity() {
                     videoEffects += SpeedChangeEffect(speedProvider)
                 }
             }
-            if (cropAspect != null && sourceAspect > 0f && cropAspect > 0f) {
+            val backgroundFile = backgroundPath?.takeIf(String::isNotBlank)?.let(::File)
+            val canvasAspect = cropAspect ?: sourceAspect
+            val canvasWidth = 720
+            val canvasHeight = if (canvasAspect > 0f) {
+                ((canvasWidth / canvasAspect).toInt() / 2 * 2).coerceAtLeast(2)
+            } else 1280
+            if (backgroundFile != null && backgroundFile.isFile && canvasAspect > 0f) {
+                // Fit the whole video inside the canvas over the
+                // background image/color instead of cropping it.
+                videoEffects += Presentation.createForWidthAndHeight(
+                    canvasWidth, canvasHeight, Presentation.LAYOUT_SCALE_TO_FIT,
+                )
+            } else if (cropAspect != null && sourceAspect > 0f && cropAspect > 0f) {
                 if (sourceAspect > cropAspect) {
                     val halfWidth = (cropAspect / sourceAspect).coerceIn(0.05f, 1f)
                     videoEffects += Crop(-halfWidth, halfWidth, -1f, 1f)
@@ -273,45 +304,175 @@ class MainActivity : FlutterActivity() {
                 videoEffects += OverlayEffect(ImmutableList.of<TextureOverlay>(imageOverlay))
             }
 
-            val sourceEditedItem = EditedMediaItem.Builder(sourceItem)
-                .setRemoveAudio(originalVolume == 0f)
-                .setEffects(Effects(audioEffects, videoEffects))
-                .build()
+            fun editedItem(
+                itemStart: Long,
+                itemEnd: Long,
+                extraEffects: List<androidx.media3.common.Effect>,
+            ): EditedMediaItem {
+                val clipping = MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(itemStart)
+                    .setEndPositionMs(itemEnd)
+                    .build()
+                val segmentItem = MediaItem.Builder()
+                    .setUri(Uri.fromFile(videoFile))
+                    .setClippingConfiguration(clipping)
+                    .build()
+                return EditedMediaItem.Builder(segmentItem)
+                    .setRemoveAudio(originalVolume == 0f)
+                    .setEffects(
+                        Effects(
+                            audioEffects.toList(),
+                            videoEffects.toList() + extraEffects,
+                        ),
+                    )
+                    .build()
+            }
+
+            // Transitions are rendered as stepped sub-clips over the
+            // first 400ms of a clip: fade raises alpha, zoom/slide
+            // relaxes scale back to 1. This works with plain Media3
+            // effects and keeps audio continuous.
+            val sourceEditedItems = segmentRanges.flatMapIndexed { index, segment ->
+                val (segmentStart, segmentEnd, transition) = segment
+                val durationMs = segmentEnd - segmentStart
+                if (index == 0 || transition == "none" || durationMs < 600) {
+                    listOf(editedItem(segmentStart, segmentEnd, emptyList()))
+                } else {
+                    val stepMs = 100L
+                    val steps = 4
+                    val items = mutableListOf<EditedMediaItem>()
+                    for (step in 0 until steps) {
+                        val fraction = (step + 1).toFloat() / steps
+                        val effect: androidx.media3.common.Effect = when (transition) {
+                            "fade" -> AlphaScale(fraction)
+                            "zoom" -> ScaleAndRotateTransformation.Builder()
+                                .setScale(1.25f - 0.25f * fraction, 1.25f - 0.25f * fraction)
+                                .build()
+                            else -> ScaleAndRotateTransformation.Builder()
+                                .setScale(1.15f - 0.15f * fraction, 1f)
+                                .build()
+                        }
+                        items += editedItem(
+                            segmentStart + step * stepMs,
+                            segmentStart + (step + 1) * stepMs,
+                            listOf(effect),
+                        )
+                    }
+                    items += editedItem(
+                        segmentStart + steps * stepMs,
+                        segmentEnd,
+                        emptyList(),
+                    )
+                    items
+                }
+            }
             val sourceSequence = if (originalVolume == 0f) {
-                EditedMediaItemSequence.withVideoFrom(listOf(sourceEditedItem))
+                EditedMediaItemSequence.withVideoFrom(sourceEditedItems)
             } else {
-                EditedMediaItemSequence.withAudioAndVideoFrom(listOf(sourceEditedItem))
+                EditedMediaItemSequence.withAudioAndVideoFrom(sourceEditedItems)
             }
 
             val sequences = mutableListOf(sourceSequence)
             if (musicFile != null && musicVolume > 0f) {
                 check(musicFile.isFile) { "The selected music file is missing." }
-                val musicItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(musicFile)))
+                // Trim audio + delay from the editor main screen: clip
+                // the song to the chosen range and start it after a
+                // silent gap. The sequence loops, so a short trimmed
+                // clip repeats for the rest of the video.
+                val musicMediaItem = MediaItem.Builder()
+                    .setUri(Uri.fromFile(musicFile))
+                    .apply {
+                        if (musicTrimStartMs > 0L ||
+                            (musicTrimEndMs != null && musicTrimEndMs > musicTrimStartMs)
+                        ) {
+                            setClippingConfiguration(
+                                MediaItem.ClippingConfiguration.Builder()
+                                    .setStartPositionMs(musicTrimStartMs)
+                                    .apply {
+                                        if (musicTrimEndMs != null &&
+                                            musicTrimEndMs > musicTrimStartMs
+                                        ) {
+                                            setEndPositionMs(musicTrimEndMs)
+                                        }
+                                    }
+                                    .build(),
+                            )
+                        }
+                    }
+                    .build()
+                val musicItem = EditedMediaItem.Builder(musicMediaItem)
                     .setRemoveVideo(true)
                     .setEffects(Effects(volumeEffects(musicVolume), emptyList()))
                     .build()
-                sequences += EditedMediaItemSequence.withAudioFrom(listOf(musicItem))
-                    .buildUpon().setIsLooping(true).build()
+                val musicSequence = EditedMediaItemSequence.Builder(
+                    setOf(C.TRACK_TYPE_AUDIO),
+                )
+                if (musicDelayMs > 0L) {
+                    musicSequence.addGap(musicDelayMs * 1000L)
+                }
+                sequences += musicSequence
+                    .addItem(musicItem)
+                    .setIsLooping(true)
+                    .build()
             }
-            val compositionBuilder = if (overlayFile != null && overlayType == "video") {
-                val overlayItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(overlayFile)))
-                    .setRemoveAudio(true).build()
-                val overlaySequence = EditedMediaItemSequence.withVideoFrom(listOf(overlayItem))
-                    .buildUpon().setIsLooping(true).build()
+            val hasBackground = backgroundFile != null && backgroundFile.isFile
+            val hasVideoOverlay = overlayFile != null && overlayType == "video"
+            val compositionBuilder = if (hasBackground || hasVideoOverlay) {
+                val videoSequences = mutableListOf<EditedMediaItemSequence>()
+                if (hasBackground) {
+                    val totalMs = segmentRanges.sumOf { it.second - it.first }
+                    val backgroundItem = EditedMediaItem.Builder(
+                        MediaItem.Builder()
+                            .setUri(Uri.fromFile(backgroundFile))
+                            .setMimeType(
+                                if (backgroundFile.extension.equals("png", true)) {
+                                    MimeTypes.IMAGE_PNG
+                                } else MimeTypes.IMAGE_JPEG,
+                            )
+                            .build(),
+                    )
+                        .setDurationUs((totalMs * 1000 / speed).toLong().coerceAtLeast(1_000_000))
+                        .setFrameRate(30)
+                        .setEffects(
+                            Effects(
+                                emptyList(),
+                                listOf(
+                                    Presentation.createForWidthAndHeight(
+                                        canvasWidth, canvasHeight,
+                                        Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP,
+                                    ),
+                                ),
+                            ),
+                        )
+                        .build()
+                    videoSequences += EditedMediaItemSequence.withVideoFrom(
+                        listOf(backgroundItem),
+                    ).buildUpon().setIsLooping(true).build()
+                }
+                videoSequences += sourceSequence
+                var overlayInputId = -1
+                if (hasVideoOverlay) {
+                    val overlayItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(overlayFile)))
+                        .setRemoveAudio(true).build()
+                    overlayInputId = videoSequences.size
+                    videoSequences += EditedMediaItemSequence.withVideoFrom(listOf(overlayItem))
+                        .buildUpon().setIsLooping(true).build()
+                }
                 val compositorSettings = object : VideoCompositorSettings {
                     override fun getOutputSize(inputSizes: MutableList<Size>): Size =
-                        inputSizes.first()
+                        if (hasBackground) Size(canvasWidth, canvasHeight)
+                        else inputSizes.first()
 
                     override fun getOverlaySettings(
                         inputId: Int,
                         presentationTimeUs: Long,
-                    ): OverlaySettings = if (inputId == 0) {
-                        StaticOverlaySettings.Builder().build()
-                    } else {
+                    ): OverlaySettings = if (inputId == overlayInputId) {
                         overlaySettings
+                    } else {
+                        StaticOverlaySettings.Builder().build()
                     }
                 }
-                Composition.Builder(listOf(sourceSequence, overlaySequence) + sequences.drop(1))
+                Composition.Builder(videoSequences + sequences.drop(1))
                     .setVideoCompositorSettings(compositorSettings)
             } else {
                 Composition.Builder(sequences)

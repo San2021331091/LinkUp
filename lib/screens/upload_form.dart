@@ -14,6 +14,7 @@ import 'package:vibely/services/jamendo_music_service.dart';
 import 'package:vibely/services/video_audio_editor.dart';
 import 'package:vibely/screens/video_editor_screen.dart';
 import 'package:vibely/widgets/jamendo_track_picker_sheet.dart';
+import 'package:vibely/widgets/jiosaavn_track_picker_sheet.dart';
 import 'package:video_player/video_player.dart';
 
 class UploadForm extends StatefulWidget {
@@ -41,12 +42,19 @@ class _UploadFormState extends State<UploadForm> {
   bool isVideoInitialized = false;
   bool isMuted = false;
   bool _isPreparingVideo = false;
+  String _preparingLabel = 'Rendering your edits...'; 
   bool _generatingMetadata = false;
   JamendoTrack? _selectedTrack;
   File? _customAudioFile;
+  String? _jioTitle;
+  String? _jioCredit;
   String? _editorAudioTrackName;
   late File _activeVideoFile;
   final List<String> _editorMusicCredits = [];
+  // The editor lives inline on this main upload screen; Upload
+  // exports its edits through this key. No separate editor screen.
+  final GlobalKey<VideoEditorScreenState> _editorKey =
+      GlobalKey<VideoEditorScreenState>();
   late final Worker _progressWorker;
 
   final TextEditingController artistSongTextEditingControler =
@@ -74,13 +82,22 @@ class _UploadFormState extends State<UploadForm> {
     _activeVideoFile = widget.videoFile;
     _editorAudioTrackName = widget.audioTrackName;
     if (widget.musicCredit case final credit?) _editorMusicCredits.add(credit);
-    initializeVideo();
+    // No separate preview player: the inline editor below is the
+    // preview, so audio never plays twice.
 
     progressNotifier = ValueNotifier(0);
 
-    /// Listen to upload progress
+    /// Each phase fills its own bar 0 to 100: compressing, then
+    /// uploading, then publishing. The controller stores one
+    /// weighted value (0-0.15 compress, 0.15-0.95 upload,
+    /// 0.95-1 publish), so convert to the phase percent here.
     _progressWorker = ever(uploadController.uploadProgress, (value) {
-      progressNotifier.value = value * 100;
+      final phase = value < 0.15
+          ? value / 0.15
+          : value < 0.95
+          ? (value - 0.15) / 0.8
+          : (value - 0.95) / 0.05;
+      progressNotifier.value = (phase.clamp(0.0, 1.0) * 100).toDouble();
     });
   }
 
@@ -286,15 +303,53 @@ class _UploadFormState extends State<UploadForm> {
 
     File? downloadedTrack;
     File? editedVideo;
+    File? editorExported;
     try {
-      var finalDescription = description;
-      for (final credit in _editorMusicCredits.toSet()) {
-        finalDescription += '\n\nMusic: $credit';
+      // Render the inline editor edits first (trim, crop, music
+      // trim/delay, overlay, background) on this same screen.
+      var baseFile = _activeVideoFile;
+      final editor = _editorKey.currentState;
+      if (editor != null && editor.isReady) {
+        setState(() {
+          _isPreparingVideo = true;
+          _preparingLabel = 'Rendering your edits...';
+        });
+        final result = await editor.exportForUpload();
+        if (result == null) {
+          if (mounted) {
+            Get.snackbar(
+              'Could not prepare video',
+              'The editor could not render your edits. Try again.',
+              snackPosition: SnackPosition.BOTTOM,
+            );
+          }
+          return;
+        }
+        editorExported = result.file;
+        baseFile = result.file;
+        if (!result.keepsOriginalSound) _editorMusicCredits.clear();
+        if (result.musicCredit case final credit?) {
+          if (!_editorMusicCredits.contains(credit)) {
+            _editorMusicCredits.add(credit);
+          }
+        }
+        if (result.audioTrackName != null) {
+          _editorAudioTrackName = result.audioTrackName;
+        } else if (!result.keepsOriginalSound) {
+          _editorAudioTrackName = null;
+        }
       }
+      // Music credit never goes into the description as a URL.
+      // The audio name is saved separately and shown in the black
+      // audio pill on the video, Facebook Reels style.
+      final finalDescription = description;
       final selectedTrack = _selectedTrack;
       final customAudio = _customAudioFile;
       if (selectedTrack != null || customAudio != null) {
-        setState(() => _isPreparingVideo = true);
+        setState(() {
+          _isPreparingVideo = true;
+          _preparingLabel = 'Adding sound to video...';
+        });
         if (selectedTrack != null) {
           try {
             downloadedTrack = await _jamendoMusicService.downloadTrack(
@@ -312,14 +367,11 @@ class _UploadFormState extends State<UploadForm> {
           }
         }
         editedVideo = await _videoAudioEditor.addAudioTrack(
-          videoFile: _activeVideoFile,
+          videoFile: baseFile,
           audioFile: downloadedTrack ?? customAudio!,
         );
-        if (selectedTrack != null) {
-          finalDescription +=
-              '\n\nMusic: ${selectedTrack.title} by ${selectedTrack.artist} '
-              '(Jamendo, ${selectedTrack.license}) — ${selectedTrack.attributionUrl}';
-        }
+        // Audio name only, via _getAudioTrackName(); no credit
+        // URL is appended to the description anymore.
       }
 
       if (mounted) setState(() => _isPreparingVideo = false);
@@ -328,7 +380,7 @@ class _UploadFormState extends State<UploadForm> {
         artistSongName: title,
         audioTrackName: _getAudioTrackName(),
         descriptionTags: finalDescription,
-        videoFilePath: editedVideo?.path ?? _activeVideoFile.path,
+        videoFilePath: editedVideo?.path ?? baseFile.path,
         context: context,
       );
     } catch (error) {
@@ -341,7 +393,7 @@ class _UploadFormState extends State<UploadForm> {
       );
     } finally {
       if (mounted) setState(() => _isPreparingVideo = false);
-      for (final file in [downloadedTrack, editedVideo]) {
+      for (final file in [downloadedTrack, editedVideo, editorExported]) {
         if (file != null && await file.exists()) await file.delete();
       }
     }
@@ -355,8 +407,10 @@ class _UploadFormState extends State<UploadForm> {
     final track = _selectedTrack;
     if (track != null) names.add('${track.title} by ${track.artist}');
 
+    if (_jioTitle != null && _jioTitle!.isNotEmpty) names.add(_jioTitle!);
+
     final customAudio = _customAudioFile;
-    if (customAudio != null) {
+    if (customAudio != null && _jioTitle == null) {
       final pathSegments = customAudio.uri.pathSegments;
       final fileName = pathSegments.isNotEmpty
           ? pathSegments.last
@@ -386,8 +440,36 @@ class _UploadFormState extends State<UploadForm> {
       setState(() {
         _selectedTrack = track;
         _customAudioFile = null;
+        _jioTitle = null;
+        _jioCredit = null;
       });
       if (oldAudio != null && await oldAudio.exists()) await oldAudio.delete();
+    }
+  }
+
+  Future<void> _chooseJioMusic() async {
+    final result = await showModalBottomSheet<JioSaavnPickResult>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF101B33),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => const JioSaavnTrackPickerSheet(),
+    );
+    if (result != null && mounted) {
+      final oldAudio = _customAudioFile;
+      setState(() {
+        _selectedTrack = null;
+        _customAudioFile = result.file;
+        _jioTitle = result.title;
+        _jioCredit = result.credit;
+      });
+      if (oldAudio != null &&
+          oldAudio.path != result.file.path &&
+          await oldAudio.exists()) {
+        await oldAudio.delete();
+      }
     }
   }
 
@@ -399,6 +481,8 @@ class _UploadFormState extends State<UploadForm> {
       setState(() {
         _customAudioFile = audio;
         _selectedTrack = null;
+        _jioTitle = null;
+        _jioCredit = null;
       });
       if (oldAudio != null &&
           oldAudio.path != audio.path &&
@@ -421,8 +505,10 @@ class _UploadFormState extends State<UploadForm> {
     setState(() {
       _customAudioFile = null;
       _selectedTrack = null;
+      _jioTitle = null;
+      _jioCredit = null;
     });
-    if (audio != null && await audio.exists()) await audio.delete();
+    if (audio != null && await audio.exists()) await audio.delete(); 
   }
 
   // ---------------------------------------------------------------------------
@@ -696,7 +782,7 @@ class _UploadFormState extends State<UploadForm> {
                 ),
                 const SizedBox(width: 10),
                 Text(
-                  _isPreparingVideo ? "Adding sound..." : "Upload Now",
+                  _isPreparingVideo ? "Preparing..." : "Upload Now",
                   style: GoogleFonts.poppins(
                     color: Colors.white,
                     fontSize: 17,
@@ -770,9 +856,7 @@ class _UploadFormState extends State<UploadForm> {
             icon: Icons.tag_rounded,
             maxLines: 3,
           ),
-          const SizedBox(height: 14),
-          _buildMusicPicker(),
-          const SizedBox(height: 22),
+          const SizedBox(height: 22), 
           _buildUploadButton(),
         ],
       ),
@@ -804,8 +888,9 @@ class _UploadFormState extends State<UploadForm> {
               Expanded(
                 child: Text(
                   selectedTrack?.title ??
+                      _jioTitle ??
                       (customAudio == null
-                          ? 'Add music'
+                          ? 'Choose your music'
                           : 'Device audio: ${customAudio.uri.pathSegments.last}'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -849,11 +934,24 @@ class _UploadFormState extends State<UploadForm> {
                     : Icons.swap_horiz_rounded,
               ),
               label: Text(
-                selectedTrack == null ? 'Choose Jamendo track' : 'Change track',
-              ),
+                selectedTrack == null ? 'LinkUp Audio' : 'Change LinkUp Audio track',
+              )
             ),
           ),
           const SizedBox(height: 6),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: _isPreparingVideo || uploadController.isUploading.value
+                  ? null
+                  : _chooseJioMusic,
+              icon: const Icon(Icons.music_note_rounded),
+              label: Text(
+                _jioTitle == null ? 'LinkUp Music' : 'Change LinkUp Music track',
+              ),
+            ),
+          ),
+          const SizedBox(height: 6), 
           SizedBox(
             width: double.infinity,
             child: OutlinedButton.icon(
@@ -865,7 +963,7 @@ class _UploadFormState extends State<UploadForm> {
             ),
           ),
           Text(
-            'Artist credit is added to your post when you choose a Jamendo track.',
+            'The audio name shows in a black box on your video.',
             style: GoogleFonts.poppins(
               color: const Color(0xFFBAC7DF),
               fontSize: 10,
@@ -907,7 +1005,7 @@ class _UploadFormState extends State<UploadForm> {
                     final progress = uploadController.uploadProgress.value;
                     if (_isPreparingVideo) {
                       return Text(
-                        "Adding sound to video...",
+                        _preparingLabel,
                         style: GoogleFonts.poppins(
                           color: Colors.white,
                           fontSize: 16,
@@ -929,7 +1027,7 @@ class _UploadFormState extends State<UploadForm> {
                     }
                     final phaseText = progress < 0.95
                         ? "Uploading ${((progress - 0.15) / 0.8 * 100).clamp(0, 100).round()}%"
-                        : "Publishing ${(progress * 100).clamp(0, 100).round()}%";
+                        : "Publishing ${(((progress - 0.95) / 0.05) * 100).clamp(0, 100).round()}%";
                     return Text(
                       phaseText,
                       style: GoogleFonts.poppins(
@@ -939,9 +1037,32 @@ class _UploadFormState extends State<UploadForm> {
                       ),
                     );
                   }),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 18),
+                  SizedBox(
+                    width: 240,
+                    child: ValueListenableBuilder<double>(
+                      valueListenable: progressNotifier,
+                      builder: (context, percent, _) =>
+                          LinearProgressIndicator(
+                            value: _isPreparingVideo
+                                ? null
+                                : (percent / 100).clamp(0.0, 1.0),
+                            minHeight: 8,
+                            borderRadius: BorderRadius.circular(8),
+                            backgroundColor: Colors.white.withValues(
+                              alpha: 0.12,
+                            ),
+                            valueColor: const AlwaysStoppedAnimation(
+                              Color(0xFF00E5FF),
+                            ),
+                          ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
                   Text(
-                    "You can switch apps while this upload runs.",
+                    "Keep LinkUp open while rendering and publishing. "
+                    "During Uploading you can switch apps; the transfer "
+                    "continues in the background.",
                     style: GoogleFonts.poppins(
                       color: Colors.white.withValues(alpha: 0.8),
                       fontSize: 12,
@@ -975,21 +1096,17 @@ class _UploadFormState extends State<UploadForm> {
                 children: [
                   _buildHeader(),
                   const SizedBox(height: 18),
-                  _buildVideoPreview(size),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      onPressed:
-                          _isPreparingVideo ||
-                              uploadController.isUploading.value
-                          ? null
-                          : _openVideoEditor,
-                      icon: const Icon(Icons.tune_rounded),
-                      label: const Text('Trim, crop or add an overlay'),
-                    ),
+                  // Everything is on this main upload screen: preview,
+                  // timeline trim/split, crop, Choose your music with
+                  // Trim audio & Music delay, text, filters, speed,
+                  // aspect, background and overlay. Scroll down;
+                  // nothing opens a separate editor screen.
+                  VideoEditorScreen(
+                    key: _editorKey,
+                    videoFile: _activeVideoFile,
+                    embedded: true,
                   ),
-                  const SizedBox(height: 22),
+                  const SizedBox(height: 22), 
                   _buildUploadForm(size),
                 ],
               ),

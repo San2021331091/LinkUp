@@ -195,18 +195,44 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
   Future<List<Map<String, dynamic>>> _fetchWithdrawalRequests(
     SupabaseClient client,
   ) async {
+    final requests = <Map<String, dynamic>>[];
     try {
-      return await _fetchAllRows(
+      requests.addAll(
+        await _fetchAllRows(
+          (from, to) async => await client
+              .from('withdrawal_requests')
+              .select()
+              .order('created_at', ascending: false)
+              .range(from, to),
+        ),
+      );
+    } catch (error) {
+      _withdrawalRequestsError = error.toString();
+    }
+    // Creator payout applications (watch time + likes, bKash/Nagad)
+    // arrive here directly for the admin to pay.
+    try {
+      final applications = await _fetchAllRows(
         (from, to) async => await client
-            .from('withdrawal_requests')
+            .from('payout_applications')
             .select()
             .order('created_at', ascending: false)
             .range(from, to),
       );
+      for (final application in applications) {
+        application['payout_account'] = application['account_number'];
+        application['source'] = 'creator payout application';
+      }
+      requests.addAll(applications);
+      requests.sort(
+        (a, b) => _asString(
+          b['created_at'],
+        ).compareTo(_asString(a['created_at'])),
+      );
     } catch (error) {
-      _withdrawalRequestsError = error.toString();
-      return [];
+      debugPrint('Payout applications unavailable: $error');
     }
+    return requests;
   }
 
   @override
@@ -1015,6 +1041,7 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
         subtitle: Text(
           '${_fallback(request['method'], 'Payment method')}  ·  '
           '${_fallback(request['status'], 'pending')}\n'
+          'Number: ${_fallback(request['payout_account'] ?? request['account_number'], '-')}\n'
           'User: ${_asString(request['user_id'])}\n'
           '${_asString(request['created_at'])}',
           maxLines: 3,

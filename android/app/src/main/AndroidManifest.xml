@@ -12,6 +12,14 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+    <!-- Free on-device speech recognition for LinkUp AI voice chat -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
 
     <application
         android:label="LinkUp"
@@ -21,7 +29,7 @@
         android:usesCleartextTraffic="true">
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
-            android:value="your app id" />
+            android:value="@string/admob_app_id" />
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
             android:value="new_reels" />
@@ -47,22 +55,40 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="video/*" />
             </intent-filter>
-            <!-- LinkUp referral and profile App Links -->
+            <!-- LinkUp App Links on the Netlify site (host from
+                 @string/netlify_host in res/values/strings.xml):
+                 https://<netlify-host>/v/<video-id>
+                 https://<netlify-host>/p/<user-id> -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
-
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="https"
-                    android:host="my new linkup app"
-                    android:pathPrefix="/" />
+                    android:host="@string/netlify_host"
+                    android:pathPrefix="/v/" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="@string/netlify_host"
+                    android:pathPrefix="/p/" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="linkup" android:host="profile" />
+            </intent-filter>
+            <!-- Shared video link: linkup://video/<video-id> opens For You -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="linkup" android:host="video" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

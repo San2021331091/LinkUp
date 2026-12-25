@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/controller/video_feed_controller.dart';
+import 'package:vibely/services/notification_inbox_service.dart';
 
 class FollowButton extends StatefulWidget {
   final String targetUserId;
@@ -128,6 +129,19 @@ class _FollowButtonState extends State<FollowButton> {
       await usersTable
           .update({'followers_count': updatedFollowersCount})
           .eq('uid', widget.targetUserId);
+
+      // Inbox: tell them they gained a follower (or undo it).
+      if (nextFollowing) {
+        await NotificationInboxService.notify(
+          recipientId: widget.targetUserId,
+          type: 'follow',
+        );
+      } else {
+        await NotificationInboxService.remove(
+          recipientId: widget.targetUserId,
+          type: 'follow',
+        );
+      }
 
       if (!mounted) return;
       setState(() {

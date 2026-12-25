@@ -203,8 +203,8 @@ class _RegistrationScreenState extends State<RegistrationScreen>
                                     ? FileImage(
                                         authenticationController.profileImage!,
                                       )
-                                    : const NetworkImage(
-                                            "https://i.postimg.cc/v8KJX4MJ/profile-avatar.png",
+                                    : const AssetImage(
+                                            'assets/default_avatar.png',
                                           )
                                           as ImageProvider,
                               ),
@@ -340,11 +340,15 @@ class _RegistrationScreenState extends State<RegistrationScreen>
                       Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Text(
-                            "Already have an account?",
-                            style: GoogleFonts.poppins(
-                              color: Colors.white70,
-                              fontSize: 14,
+                          Flexible(
+                            child: Text(
+                              "Already have an account?",
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.poppins(
+                                color: Colors.white70,
+                                fontSize: 14,
+                              ),
                             ),
                           ),
                           const SizedBox(width: 6),

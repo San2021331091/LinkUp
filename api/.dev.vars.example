@@ -1,0 +1,14 @@
+# Copy to .dev.vars for local `npm run dev` only. Never commit .dev.vars.
+# Production values are set with: npx wrangler secret put NAME
+SUPABASE_URL=
+SUPABASE_ANON_KEY=
+SUPABASE_SERVICE_ROLE_KEY=
+CLOUDINARY_URL=
+FIREBASE_SERVICE_ACCOUNT=
+OPENROUTER_API_KEY=
+OPENROUTER_MODEL=
+TAVILY_API_KEY=
+MAGICHOUR_API_KEY=
+JAMENDO_CLIENT_ID=
+ADMOB_REWARDED_AD_UNIT_ID=
+ICE_SERVERS_JSON=

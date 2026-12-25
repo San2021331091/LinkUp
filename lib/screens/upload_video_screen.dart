@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
@@ -36,7 +35,7 @@ class _UploadVideoScreenState extends State<UploadVideoScreen> {
     try {
       final rows = await SupabaseAuth.supabase
           .from('live_streams')
-          .select('id, title, creator_id, created_at, join_code')
+          .select('id, title, creator_id, created_at')
           .eq('status', 'live')
           .order('created_at', ascending: false)
           .limit(12);
@@ -195,93 +194,6 @@ class _UploadVideoScreenState extends State<UploadVideoScreen> {
   Future<void> _watchLiveStream(Map<String, dynamic> stream) async {
     await Get.to(() => LiveStreamViewerScreen(stream: stream));
     _loadLiveStreams();
-  }
-
-  Future<void> _joinLiveWithCode() async {
-    final codeController = TextEditingController();
-    String? enteredCode;
-    try {
-      final navigator = Navigator.of(context, rootNavigator: true);
-      final dialogRoute = DialogRoute<String>(
-        context: context,
-        barrierDismissible: true,
-        builder: (dialogContext) => AlertDialog(
-          backgroundColor: const Color(0xFF14243A),
-          title: Text(
-            'Join a live stream',
-            style: GoogleFonts.poppins(
-              color: Colors.white,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          content: TextField(
-            controller: codeController,
-            autofocus: true,
-            maxLength: 8,
-            textCapitalization: TextCapitalization.characters,
-            textInputAction: TextInputAction.done,
-            inputFormatters: [
-              FilteringTextInputFormatter.allow(RegExp('[A-Za-z0-9]')),
-            ],
-            style: GoogleFonts.poppins(
-              color: Colors.white,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 3,
-            ),
-            decoration: InputDecoration(
-              hintText: '8-character code',
-              hintStyle: GoogleFonts.poppins(color: const Color(0xFF9EABC1)),
-              counterStyle: GoogleFonts.poppins(
-                color: const Color(0xFF9EABC1),
-              ),
-            ),
-            onSubmitted: (value) => Navigator.of(dialogContext).pop(value),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(
-                dialogContext,
-              ).pop(codeController.text),
-              child: const Text('Join'),
-            ),
-          ],
-        ),
-      );
-      enteredCode = await navigator.push<String>(dialogRoute);
-      await dialogRoute.completed;
-    } finally {
-      codeController.dispose();
-    }
-
-    final code = (enteredCode ?? '').trim().toUpperCase();
-    if (code.isEmpty || !mounted) return;
-    if (!RegExp(r'^[A-Z0-9]{8}$').hasMatch(code)) {
-      Get.snackbar('Invalid code', 'Enter the 8-character live join code.');
-      return;
-    }
-
-    try {
-      final stream = await SupabaseAuth.supabase
-          .from('live_streams')
-          .select('id, title, creator_id, created_at, join_code')
-          .eq('join_code', code)
-          .eq('status', 'live')
-          .maybeSingle();
-      if (!mounted) return;
-      if (stream == null) {
-        Get.snackbar('Live stream not found', 'Check the code and try again.');
-        return;
-      }
-      await _watchLiveStream(Map<String, dynamic>.from(stream));
-    } catch (error) {
-      if (mounted) {
-        Get.snackbar('Could not join live', error.toString());
-      }
-    }
   }
 
   Future<void> _chooseVideo(ImageSource source) async {
@@ -493,15 +405,6 @@ class _UploadVideoScreenState extends State<UploadVideoScreen> {
                           ),
                         ),
                         const Spacer(),
-                        TextButton.icon(
-                          onPressed: _joinLiveWithCode,
-                          icon: const Icon(Icons.password_rounded, size: 17),
-                          label: const Text('Join by code'),
-                          style: TextButton.styleFrom(
-                            foregroundColor: const Color(0xFF9CCBFF),
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                          ),
-                        ),
                         IconButton(
                           tooltip: 'Refresh live streams',
                           onPressed: _loadLiveStreams,

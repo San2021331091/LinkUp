@@ -3,8 +3,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:uuid/uuid.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' show FunctionException;
 import 'package:background_downloader/background_downloader.dart';
+import 'package:vibely/services/linkup_api_service.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/controller/video_feed_controller.dart';
 import 'package:vibely/screens/home_screen.dart';
@@ -15,10 +15,35 @@ class UploadController extends GetxController {
   RxBool isUploading = false.obs;
   RxDouble uploadProgress = 0.0.obs;
 
-  final int maxVideoSizeMB = 50;
+  // Cloudinary accepts up to 100 MB video uploads on this plan.
+  final int maxVideoSizeMB = 100;
 
-  /// COMPRESS VIDEO
+  int get _maxVideoBytes => maxVideoSizeMB * 1024 * 1024;
+
+  Future<File?> _tryCompress(String path, VideoQuality quality) async {
+    try {
+      final result = await VideoCompress.compressVideo(
+        path,
+        quality: quality,
+        deleteOrigin: false,
+      );
+      return result?.file;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Prepare the file to upload.
+  ///
+  /// Compression is best-effort only: it must never block an upload
+  /// that Cloudinary would accept. MediumQuality can make an already
+  /// small file BIGGER (a 30 MB clip can come out over the old 50 MB
+  /// limit), which used to fail the whole upload with a false
+  /// "too large" error. Now: if the original is within 100 MB and
+  /// compression fails or does not shrink it, the original uploads.
   Future<File> compressVideoFile(String videoFilePath) async {
+    final original = File(videoFilePath);
+    final originalSize = await original.length();
     final progressSubscription = VideoCompress.compressProgress$.subscribe((
       progress,
     ) {
@@ -29,25 +54,58 @@ class UploadController extends GetxController {
       uploadProgress.value = compressionProgress;
     });
     try {
-      final compressedVideo = await VideoCompress.compressVideo(
+      // Small files upload as-is; compressing them only risks making
+      // them bigger and wastes time.
+      if (originalSize <= 25 * 1024 * 1024) return original;
+
+      var compressed = await _tryCompress(
         videoFilePath,
-        quality: VideoQuality.MediumQuality,
-        deleteOrigin: false,
+        VideoQuality.MediumQuality,
       );
+      var compressedSize = compressed == null
+          ? null
+          : await compressed.length();
 
-      if (compressedVideo == null || compressedVideo.file == null) {
-        throw Exception("Video compression failed");
+      // Still too big (or compression failed) and the original itself
+      // is over the limit: one stronger pass before giving up.
+      if ((compressedSize == null || compressedSize > _maxVideoBytes) &&
+          originalSize > _maxVideoBytes) {
+        final stronger = await _tryCompress(
+          compressed?.path ?? videoFilePath,
+          VideoQuality.LowQuality,
+        );
+        if (stronger != null) {
+          if (compressed != null && compressed.path != stronger.path) {
+            try {
+              await compressed.delete();
+            } catch (_) {}
+          }
+          compressed = stronger;
+          compressedSize = await stronger.length();
+        }
       }
 
-      final file = compressedVideo.file!;
-      if (await file.length() > maxVideoSizeMB * 1024 * 1024) {
-        if (file.path != videoFilePath) await file.delete();
-        throw Exception("Video too large (max $maxVideoSizeMB MB)");
+      // Use the compressed file only when it actually helps.
+      if (compressed != null &&
+          compressedSize != null &&
+          compressedSize <= _maxVideoBytes &&
+          compressedSize < originalSize) {
+        return compressed;
+      }
+      if (compressed != null && compressed.path != videoFilePath) {
+        try {
+          await compressed.delete();
+        } catch (_) {}
       }
 
-      return file;
-    } catch (e) {
-      throw Exception("Video compression error: $e");
+      // Original within Cloudinary's 100 MB: upload it directly.
+      if (originalSize <= _maxVideoBytes) return original;
+
+      final sizeMb = (originalSize / (1024 * 1024)).toStringAsFixed(0);
+      throw Exception(
+        'Video is $sizeMb MB even after compression ' 
+        '(max $maxVideoSizeMB MB). Please trim it and try again.',
+      );
     } finally {
       progressSubscription.unsubscribe();
     }
@@ -59,12 +117,9 @@ class UploadController extends GetxController {
     required String videoId,
   }) async {
     try {
-      final signingResponse = await SupabaseAuth.supabase.functions.invoke(
-        'sign-cloudinary-upload',
-        body: {'public_id': videoId},
-      );
-      final signingData = Map<String, dynamic>.from(
-        signingResponse.data as Map,
+      final signingData = await LinkUpApiService().post(
+        '/v1/videos/upload-signature',
+        {'public_id': videoId},
       );
       final apiKey = signingData['api_key'] as String;
       final cloudName = signingData['cloud_name'] as String;
@@ -120,8 +175,8 @@ class UploadController extends GetxController {
       }
 
       return secureUrl;
-    } on FunctionException catch (e) {
-      throw Exception("Could not prepare upload: ${e.details}");
+    } on LinkUpApiException catch (e) {
+      throw Exception("Could not prepare upload: ${e.message}");
     } catch (e) {
       throw Exception("Cloudinary upload error: $e");
     }
@@ -180,20 +235,14 @@ class UploadController extends GetxController {
       final thumbnailUrl = result["thumbnailUrl"];
 
       uploadProgress.value = 0.97;
-      final publishResult = await supabase.functions.invoke(
-        'publish-video',
-        body: {
-          'video_id': videoId,
-          'artist_song_name': artistSongName.trim(),
-          'audio_track_name': audioTrackName?.trim(),
-          'description_tags': descriptionTags.trim(),
-          'video_url': videoUrl,
-          'thumbnail_url': thumbnailUrl,
-        },
-      );
-      if (publishResult.status < 200 || publishResult.status >= 300) {
-        throw Exception('The video could not be published.');
-      }
+      await LinkUpApiService().post('/v1/videos', {
+        'video_id': videoId,
+        'artist_song_name': artistSongName.trim(),
+        'audio_track_name': audioTrackName?.trim(),
+        'description_tags': descriptionTags.trim(),
+        'video_url': videoUrl,
+        'thumbnail_url': thumbnailUrl,
+      });
       uploadProgress.value = 0.99;
 
       if (Get.isRegistered<VideoFeedController>()) {
@@ -203,14 +252,11 @@ class UploadController extends GetxController {
         );
       }
 
-      // The Edge Function verifies the signed-in uploader and fans out the
-      // FCM notification. Keep a successful reel upload successful if push
+      // The API verifies the signed-in uploader and fans out the FCM
+      // notification. Keep a successful reel upload successful if push
       // delivery is temporarily unavailable.
       try {
-        await supabase.functions.invoke(
-          'notify-new-reel',
-          body: {'video_id': videoId},
-        );
+        await LinkUpApiService().post('/v1/videos/$videoId/notify', {});
       } catch (e) {
         debugPrint('New reel notification could not be sent: $e');
       }
@@ -231,8 +277,8 @@ class UploadController extends GetxController {
     } catch (e) {
       Get.snackbar(
         "Upload Failed",
-        e is FunctionException
-            ? 'Could not publish video: ${e.details}'
+        e is LinkUpApiException
+            ? 'Could not publish video: ${e.message}'
             : e.toString(),
         snackPosition: SnackPosition.TOP,
         backgroundColor: Colors.red.shade600,

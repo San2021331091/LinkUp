@@ -1,0 +1,58 @@
+name: Train LinkUp recommendation model
+
+# Free scheduled training: no always-on Python server is needed.
+# The schedule only runs from the repository default branch.
+# Manual runs are available from GitHub -> Actions -> this workflow.
+on:
+  workflow_dispatch:
+  schedule:
+    # Mondays 03:17 UTC (09:17 Asia/Dhaka). GitHub may delay schedules.
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: train-linkup-recommendation
+  cancel-in-progress: false
+
+jobs:
+  train:
+    name: Train PyTorch recommendation weights
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: recommendation/requirements.txt
+
+      - name: Install CPU PyTorch and training dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu -r recommendation/requirements.txt
+
+      - name: Train from real Supabase interactions
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python recommendation/train_from_supabase.py --output recommendation/model_weights.json
+
+      - name: Commit trained weights record if it changed
+        env:
+          TARGET_BRANCH: ${{ github.ref_name }}
+        run: |
+          if [ -z "$(git status --porcelain -- recommendation/model_weights.json)" ]; then
+            echo "No trained weights change to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add recommendation/model_weights.json
+          git commit -m "Train LinkUp recommendation weights [skip ci]"
+          git push origin "HEAD:$TARGET_BRANCH"

@@ -50,7 +50,7 @@ Future<void> main() async {
   }
 
   try {
-    await dotenv.load(fileName: "assets/.env.client");
+    await dotenv.load(fileName: "assets/.env");
     await SupabaseAuth.initialize();
   } catch (e, stack) {
     debugPrint("🔥 INIT ERROR: $e");
@@ -149,5 +149,7 @@ Future<void> _initializeAds() async {
 }
 
 Future<void> _handleDeepLink(Uri uri) async {
-  await LinkUpDeepLinkService.handleProfileUri(uri);
+  // Handles linkup://video/<id> (shared video -> For You) and
+  // linkup://profile/<id>.
+  await LinkUpDeepLinkService.handleUri(uri);
 }

@@ -14,6 +14,9 @@ import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/models/members_earning.dart';
 import 'package:vibely/models/user.dart';
 import 'package:vibely/models/video.dart';
+import 'package:vibely/services/notification_inbox_service.dart';
+import 'package:vibely/services/recommendation_service.dart';
+import 'package:vibely/services/recommendation_weights_service.dart';
 
 class VideoFeedController extends GetxController {
   VideoFeedController({this.autoFetch = true});
@@ -58,6 +61,18 @@ class VideoFeedController extends GetxController {
   final RxBool isExternallyPaused = false.obs;
   final RxInt forYouPageIndex = 0.obs;
   final RxInt followingPageIndex = 0.obs;
+
+  /// Bumped when a specific video is opened into For You (profile tap,
+  /// shared deep link, notification) so the feed PageView restarts at
+  /// that video instead of restoring its previous scroll position.
+  final RxInt forYouFeedSession = 0.obs;
+  bool _fetchingForYou = false;
+
+  /// New videos that arrived while watching. They are NOT inserted into
+  /// the feed automatically (no auto refresh); the refresh button shows
+  /// this count and only tapping it loads them, newest first.
+  final RxInt pendingNewVideoCount = 0.obs;
+  final Set<String> _pendingNewVideoIds = {};
 
   // Engagement and user caches.
   final RxSet<String> likedVideos = <String>{}.obs;
@@ -120,35 +135,19 @@ class VideoFeedController extends GetxController {
         });
   }
 
+  /// A new video was published while the app is open. Do not refresh the
+  /// feed under the viewer: only count it, so the refresh button can show
+  /// that new videos are waiting. Tapping refresh loads them newest-first.
   void handleVideoInsert(Map<String, dynamic> record) {
     if (record.isEmpty) return;
 
     final video = Video.fromJson(record);
     final id = video.id;
     if (id == null || id.isEmpty || _deletedVideoIds.contains(id)) return;
+    if (forYouVideos.any((current) => current.id == id)) return;
 
-    _insertNewestFirst(forYouVideos, video);
-    final userId = video.userId;
-    if (userId != null && followingUserIds.contains(userId)) {
-      _insertNewestFirst(followingVideos, video);
-    }
-    unawaited(_prefetchUsersForVideos([video]));
-  }
-
-  void _insertNewestFirst(RxList<Video> list, Video video) {
-    if (list.any((current) => current.id == video.id)) return;
-
-    final videoCreatedAt =
-        video.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-    final index = list.indexWhere((current) {
-      final currentCreatedAt =
-          current.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-      return currentCreatedAt.isBefore(videoCreatedAt);
-    });
-    if (index == -1) {
-      list.add(video);
-    } else {
-      list.insert(index, video);
+    if (_pendingNewVideoIds.add(id)) {
+      pendingNewVideoCount.value = _pendingNewVideoIds.length;
     }
   }
 
@@ -189,11 +188,34 @@ class VideoFeedController extends GetxController {
     isExternallyPaused.value = false;
   }
 
+  /// Opens one video post at the front of the For You feed, TikTok-style:
+  /// tapping a video on a profile (or opening a shared LinkUp link) lands
+  /// directly on the For You screen with that video playing, and swiping
+  /// continues through the rest of the feed.
+  void openVideoInForYou(Video video) {
+    final id = video.id;
+    if (id == null || id.isEmpty) return;
+    _deletedVideoIds.remove(id);
+    forYouVideos.removeWhere((current) => current.id == id);
+    forYouVideos.insert(0, video);
+    forYouPageIndex.value = 0;
+    forYouFeedSession.value++;
+    isExternallyPaused.value = false;
+    unawaited(_prefetchUsersForVideos([video]));
+    if (!_hasLoadedForYou) {
+      // Fill the rest of the feed behind the opened video.
+      unawaited(fetchVideos(forceRefresh: true, prioritizeVideoId: id));
+    }
+  }
+
   // ============================================================
   // FETCH ALL VIDEOS (FOR YOU)
   // ============================================================
 
-  /// Fetch videos in a new random order, optionally showing a fresh upload first.
+  /// Fetch videos newest-first (later uploads first), optionally showing
+  /// one opened/freshly uploaded video at the very front. This runs on
+  /// first load and when the user taps the refresh button — never as an
+  /// automatic refresh while watching.
   Future<void> fetchVideos({
     bool forceRefresh = false,
     String? prioritizeVideoId,
@@ -201,25 +223,58 @@ class VideoFeedController extends GetxController {
     if (!forceRefresh && _hasLoadedForYou && forYouVideos.isNotEmpty) {
       return;
     }
+    // A second fetch racing the first would reshuffle the feed and could
+    // move a just-opened video away from the front.
+    if (_fetchingForYou) return;
 
     final client = _client;
     if (client == null) return;
 
+    _fetchingForYou = true;
     try {
       isLoadingForYou.value = true;
       forYouError.value = null;
+      // Trained weights if GitHub Actions has published them;
+      // hand-set fallback otherwise. Loaded beside the video query.
+      final weightsFuture = RecommendationWeightsService.load();
 
       final response = await client
           .from('videos')
           .select()
           .order('created_at', ascending: false);
 
-      final videoList = (response as List)
+      var videoList = (response as List)
           .map((e) => Video.fromJson(e))
           .where((video) => !_deletedVideoIds.contains(video.id))
           .toList();
 
-      videoList.shuffle(Random());
+      // For You is a recommendation feed (TikTok/Reels style): freshness
+      // (date) weighs most so later uploads surface first, then likes/
+      // comments per view, view count, following, and affinity for
+      // creators/hashtags this viewer liked before. Deterministic —
+      // no shuffle, and it only re-ranks on load/refresh-button tap.
+      await fetchFollowingIds();
+      final likedCreatorCounts = <String, int>{};
+      final likedHashtagCounts = <String, int>{};
+      for (final video in videoList) {
+        if (!likedVideos.contains(video.id)) continue;
+        final creatorId = video.userId;
+        if (creatorId != null && creatorId.isNotEmpty) {
+          likedCreatorCounts[creatorId] =
+              (likedCreatorCounts[creatorId] ?? 0) + 1;
+        }
+        for (final tag in RecommendationService.hashtagsOf(video)) {
+          likedHashtagCounts[tag] = (likedHashtagCounts[tag] ?? 0) + 1;
+        }
+      }
+      final weights = await weightsFuture;
+      videoList = RecommendationService(weights: weights).rank(
+        videoList,
+        followingIds: followingUserIds.toSet(),
+        likedCreatorCounts: likedCreatorCounts,
+        likedHashtagCounts: likedHashtagCounts,
+        seenVideoIds: viewedVideos.toSet(),
+      );
       if (prioritizeVideoId != null) {
         final priorityIndex = videoList.indexWhere(
           (video) => video.id == prioritizeVideoId,
@@ -232,6 +287,8 @@ class VideoFeedController extends GetxController {
       forYouVideos.assignAll(videoList);
       forYouPageIndex.value = 0;
       _hasLoadedForYou = true;
+      _pendingNewVideoIds.clear();
+      pendingNewVideoCount.value = 0;
 
       await Future.wait([
         fetchFollowingIds(),
@@ -239,8 +296,10 @@ class VideoFeedController extends GetxController {
       ]);
     } catch (e) {
       debugPrint("Video Fetch Error: $e");
-      forYouError.value = "Couldn't load videos. Pull or tap refresh to retry.";
+      forYouError.value =
+          "Couldn't load videos. Tap the refresh button to retry.";
     } finally {
+      _fetchingForYou = false;
       isLoadingForYou.value = false;
     }
   }
@@ -343,6 +402,23 @@ class VideoFeedController extends GetxController {
       followerCountsCache[targetUserId] = serverFollowersCount;
       isFollowingListEmpty.value = following.isEmpty;
 
+      // Inbox: tell them they gained a follower (or undo it).
+      if (wasFollowing) {
+        unawaited(
+          NotificationInboxService.remove(
+            recipientId: targetUserId,
+            type: 'follow',
+          ),
+        );
+      } else {
+        unawaited(
+          NotificationInboxService.notify(
+            recipientId: targetUserId,
+            type: 'follow',
+          ),
+        );
+      }
+
       // Immediately remove unfollowed creator's videos from Following feed if loaded.
       if (wasFollowing && _hasLoadedFollowing) {
         followingVideos.removeWhere((v) => v.userId == targetUserId);
@@ -415,6 +491,49 @@ class VideoFeedController extends GetxController {
 
   bool isLiked(String videoId) => likedVideos.contains(videoId);
 
+  /// Records a view/like for recommendation training
+  /// (recommendation/train_recommendation.py). Best-effort: if the
+  /// video_interactions table has not been created yet, this silently
+  /// does nothing and never breaks playback or liking.
+  void _logInteraction(
+    String videoId,
+    String action, {
+    double? watchSeconds,
+  }) {
+    final client = _client;
+    final uid = _currentUserId;
+    if (client == null || uid.isEmpty || videoId.isEmpty) return;
+    unawaited(() async {
+      try {
+        await client.from('video_interactions').insert({
+          'user_id': uid,
+          'video_id': videoId,
+          'action': action,
+          'watch_seconds': watchSeconds,
+        });
+      } catch (_) {
+        // Table not created yet, or offline. Training data is optional.
+      }
+    }());
+  }
+
+  /// Logs how long a video was watched before swiping away. This is
+  /// the strongest recommendation signal: fast skip (<2s) is negative,
+  /// long watch is positive training data for the PyTorch model.
+  void logWatch(String videoId, double watchSeconds) {
+    if (watchSeconds < 0.5) return;
+    final action = watchSeconds < 2
+        ? 'skip'
+        : watchSeconds >= 15
+        ? 'complete'
+        : 'view';
+    _logInteraction(videoId, action, watchSeconds: watchSeconds);
+  }
+
+  void logShare(String videoId) => _logInteraction(videoId, 'share');
+
+  void logComment(String videoId) => _logInteraction(videoId, 'comment');
+
   Video? findVideoById(String videoId, {required bool isFollowingFeed}) {
     final list = isFollowingFeed ? followingVideos : forYouVideos;
     for (final v in list) {
@@ -456,6 +575,7 @@ class VideoFeedController extends GetxController {
       likedVideos.remove(videoId);
     } else {
       likedVideos.add(videoId);
+      _logInteraction(videoId, 'like');
     }
 
     _updateVideoInBothFeeds(
@@ -472,6 +592,25 @@ class VideoFeedController extends GetxController {
           .from('videos')
           .update({"likes_count": newLikes})
           .eq("id", videoId);
+
+      // Inbox: tell the creator about the like (or undo it).
+      if (wasLiked) {
+        unawaited(
+          NotificationInboxService.remove(
+            recipientId: current.userId,
+            type: 'like',
+            videoId: videoId,
+          ),
+        );
+      } else {
+        unawaited(
+          NotificationInboxService.notify(
+            recipientId: current.userId,
+            type: 'like',
+            videoId: videoId,
+          ),
+        );
+      }
 
       await updateVideoEarnings(videoId);
     } catch (e) {
@@ -558,6 +697,7 @@ class VideoFeedController extends GetxController {
   Future<void> incrementView(String videoId) async {
     if (videoId.isEmpty || viewedVideos.contains(videoId)) return;
     viewedVideos.add(videoId);
+    _logInteraction(videoId, 'view');
 
     final current =
         findVideoById(videoId, isFollowingFeed: false) ??
@@ -691,6 +831,7 @@ extension VideoCopyWith on Video {
     return Video(
       id: id,
       artistSongName: artistSongName,
+      audioTrackName: audioTrackName,
       descriptionTags: descriptionTags,
       videoUrl: videoUrl,
       thumbnailUrl: thumbnailUrl,

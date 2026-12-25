@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:vibely/services/linkup_deep_link_service.dart';
 
 class NotificationService {
   NotificationService._();
@@ -161,6 +162,9 @@ class NotificationService {
   }
 
   static void _handleNotificationOpened(RemoteMessage message) {
-    debugPrint('Opened reel notification: ${message.data['video_id'] ?? ''}');
+    final videoId = message.data['video_id']?.toString() ?? '';
+    if (videoId.isEmpty) return;
+    // Same as a shared link: land on the post in the For You screen.
+    unawaited(LinkUpDeepLinkService.openVideoById(videoId));
   }
 }

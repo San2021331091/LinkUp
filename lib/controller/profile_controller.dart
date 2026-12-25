@@ -125,7 +125,7 @@ class ProfileController extends GetxController {
     try {
       final data = await SupabaseAuth.supabase
           .from('live_streams')
-          .select('id, title, creator_id, created_at, join_code')
+          .select('id, title, creator_id, created_at')
           .eq('creator_id', userId)
           .eq('status', 'live')
           .order('created_at', ascending: false)
@@ -145,16 +145,42 @@ class ProfileController extends GetxController {
     required String title,
     required String description,
     required DateTime createdAt,
+    String? audioTrackName,
+    String? videoUrl,
+    String? thumbnailUrl,
   }) async {
-    await SupabaseAuth.supabase.rpc(
-      'update_own_video',
-      params: {
-        'p_video_id': videoId,
-        'p_title': title.trim(),
-        'p_description': description.trim(),
-        'p_created_at': createdAt.toUtc().toIso8601String(),
-      },
-    );
+    try {
+      await SupabaseAuth.supabase.rpc(
+        'update_own_video_full',
+        params: {
+          'p_video_id': videoId,
+          'p_title': title.trim(),
+          'p_description': description.trim(),
+          'p_audio_track_name': audioTrackName?.trim(),
+          'p_video_url': videoUrl,
+          'p_thumbnail_url': thumbnailUrl,
+          'p_created_at': createdAt.toUtc().toIso8601String(),
+        },
+      );
+    } catch (error) {
+      // Older database without supabase/video_post_edit.sql: title,
+      // description and date still save through the old function.
+      if (videoUrl != null || audioTrackName != null) {
+        throw StateError(
+          'Run supabase/video_post_edit.sql in Supabase first, then '
+          'replacing the video or audio name will work. ($error)',
+        );
+      }
+      await SupabaseAuth.supabase.rpc(
+        'update_own_video',
+        params: {
+          'p_video_id': videoId,
+          'p_title': title.trim(),
+          'p_description': description.trim(),
+          'p_created_at': createdAt.toUtc().toIso8601String(),
+        },
+      );
+    }
     await fetchVideos();
     calculateLikes();
   }

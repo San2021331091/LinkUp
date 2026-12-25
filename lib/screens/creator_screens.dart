@@ -6,12 +6,11 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/services/notification_service.dart';
-import 'package:vibely/widgets/rewarded_ad_widget.dart';
 
-const _pageColor = Color(0xFF17183F);
-const _cardColor = Color(0xFF293366);
-const _accentColor = Color(0xFF7950F2);
-const _mutedText = Color(0xFFCAD1ED);
+const _pageColor = Color(0xFF0B1120);
+const _cardColor = Color(0xFF17203D);
+const _accentColor = Color(0xFF6D5DF6);
+const _mutedText = Color(0xFFA9B4D8);
 
 class CreatorDashboardScreen extends StatefulWidget {
   const CreatorDashboardScreen({super.key});
@@ -28,6 +27,9 @@ class _CreatorDashboardScreenState extends State<CreatorDashboardScreen> {
   int _likes = 0;
   int _comments = 0;
   double _earnings = 0;
+  double _watchMinutes = 0;
+  double _availableEarning = 0;
+  bool _payoutEligible = false;
 
   @override
   void initState() {
@@ -62,17 +64,14 @@ class _CreatorDashboardScreenState extends State<CreatorDashboardScreen> {
       for (final video in videos) {
         final videoId = video['id']?.toString() ?? '';
         final earning = earningsByVideoId[videoId];
-        final likesEarning = earning == null
-            ? _asInt(video['likes_count']) * 0.05
-            : _asDouble(earning['likes_earning']);
-        final commentsEarning = earning == null
-            ? _asInt(video['comments_count']) * 0.10
-            : _asDouble(earning['comments_earning']);
+        // Realistic rate (2026-12-25): like = Tk 0.02, comments do
+        // not earn. Watch time earns Tk 20 per 1,000 minutes and is
+        // added at account level below, not per video.
+        final likesEarning = _asInt(video['likes_count']) * 0.02;
+        const commentsEarning = 0.0;
         video['likes_earning'] = likesEarning;
         video['comments_earning'] = commentsEarning;
-        video['total_earning'] = earning == null
-            ? likesEarning + commentsEarning
-            : _asDouble(earning['total_earning']);
+        video['total_earning'] = likesEarning + commentsEarning;
       }
       videos.sort(
         (a, b) => _asInt(b['views_count']).compareTo(_asInt(a['views_count'])),
@@ -81,6 +80,16 @@ class _CreatorDashboardScreenState extends State<CreatorDashboardScreen> {
       final wallet = walletRows.isEmpty
           ? <String, dynamic>{}
           : Map<String, dynamic>.from(walletRows.first as Map);
+      // Watch-time + likes earnings (supabase/creator_earnings.sql).
+      Map<String, dynamic> creatorEarning = {};
+      try {
+        final rows = await client.rpc('get_my_creator_earnings');
+        if (rows is List && rows.isNotEmpty) {
+          creatorEarning = Map<String, dynamic>.from(rows.first as Map);
+        }
+      } catch (error) {
+        debugPrint('Creator earnings RPC unavailable: $error');
+      }
 
       if (!mounted) return;
       setState(() {
@@ -91,9 +100,14 @@ class _CreatorDashboardScreenState extends State<CreatorDashboardScreen> {
           0,
           (sum, row) => sum + _asInt(row['comments_count']),
         );
-        _earnings =
-            _asDouble(wallet['video_earning']) +
-            _asDouble(wallet['ad_earning']);
+        _watchMinutes = _asDouble(creatorEarning['watch_minutes']);
+        _availableEarning = _asDouble(
+          creatorEarning['available_earning'],
+        );
+        _payoutEligible = creatorEarning['eligible'] == true;
+        _earnings = creatorEarning.isEmpty
+            ? _asDouble(wallet['video_earning'])
+            : _asDouble(creatorEarning['total_earning']);
         _loading = false;
       });
     } catch (error) {
@@ -164,7 +178,7 @@ class _CreatorDashboardScreenState extends State<CreatorDashboardScreen> {
   @override
   Widget build(BuildContext context) {
     return _CreatorPage(
-      title: 'Creator Dashboard',
+      title: 'Creator Studio',
       onRefresh: _load,
       child: _loading
           ? const Center(child: CircularProgressIndicator(color: Colors.white))
@@ -240,10 +254,35 @@ class _CreatorDashboardScreenState extends State<CreatorDashboardScreen> {
                               value: _formatCount(_comments),
                             ),
                             _DataRow(
+                              icon: Icons.schedule_rounded,
+                              label: 'Watch time on your videos',
+                              value:
+                                  '${_watchMinutes.toStringAsFixed(1)} min',
+                            ),
+                            _DataRow(
                               icon: Icons.account_balance_wallet_outlined,
                               label: 'Total earnings',
                               value: _money(_earnings),
+                            ),
+                            _DataRow(
+                              icon: Icons.payments_outlined,
+                              label: _payoutEligible
+                                  ? 'Available to apply (eligible)'
+                                  : 'Available (apply at Tk 100)',
+                              value: _money(_availableEarning),
                               last: true,
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              'How earnings work: 1,000 watch-minutes = Tk 20, '
+                              'each like = Tk 0.02. At Tk 100 you can apply '
+                              'from My Wallet with your bKash or Nagad number; '
+                              'the application goes directly to the admin.',
+                              style: GoogleFonts.poppins(
+                                color: _mutedText,
+                                fontSize: 11,
+                                height: 1.45,
+                              ),
                             ),
                           ],
                         ),
@@ -297,18 +336,17 @@ class _WalletScreenState extends State<WalletScreen> {
   bool _loading = true;
   String? _error;
   double _balance = 0;
-  double _videoEarning = 0;
-  double _adEarning = 0;
   double _reserved = 0;
-  int _verifiedAdViews = 0;
-  int _earnedAdCoins = 0;
+  double _creatorWatchMinutes = 0;
+  int _creatorLikes = 0;
+  double _creatorAvailable = 0;
+  bool _creatorEligible = false;
   List<Map<String, dynamic>> _transactions = [];
   List<Map<String, dynamic>> _withdrawals = [];
 
   @override
   void initState() {
     super.initState();
-    RewardedAdWidget.loadAd();
     _load();
   }
 
@@ -331,24 +369,28 @@ class _WalletScreenState extends State<WalletScreen> {
             .select('amount, method, status, created_at')
             .order('created_at', ascending: false)
             .limit(12),
-        client.rpc('get_my_rewarded_ad_coins'),
       ]);
       final summaryRows = results[0] as List;
       final summary = summaryRows.isEmpty
           ? <String, dynamic>{}
           : Map<String, dynamic>.from(summaryRows.first as Map);
-      final coinRows = results[3] as List;
-      final coinSummary = coinRows.isEmpty
-          ? <String, dynamic>{}
-          : Map<String, dynamic>.from(coinRows.first as Map);
+      Map<String, dynamic> creatorEarning = {};
+      try {
+        final rows = await client.rpc('get_my_creator_earnings');
+        if (rows is List && rows.isNotEmpty) {
+          creatorEarning = Map<String, dynamic>.from(rows.first as Map);
+        }
+      } catch (error) {
+        debugPrint('Creator earnings RPC unavailable: $error');
+      }
       if (!mounted) return;
       setState(() {
-        _videoEarning = _asDouble(summary['video_earning']);
-        _adEarning = _asDouble(summary['ad_earning']);
         _reserved = _asDouble(summary['reserved_withdrawals']);
         _balance = _asDouble(summary['available_balance']);
-        _verifiedAdViews = _asInt(coinSummary['verified_ad_views']);
-        _earnedAdCoins = _asInt(coinSummary['earned_coins']);
+        _creatorWatchMinutes = _asDouble(creatorEarning['watch_minutes']);
+        _creatorLikes = _asInt(creatorEarning['total_likes']);
+        _creatorAvailable = _asDouble(creatorEarning['available_earning']);
+        _creatorEligible = creatorEarning['eligible'] == true;
         _transactions = (results[1] as List)
             .map((row) => Map<String, dynamic>.from(row as Map))
             .toList();
@@ -366,18 +408,87 @@ class _WalletScreenState extends State<WalletScreen> {
     }
   }
 
-  void _showRewardedAd() {
-    RewardedAdWidget.showAd(
-      () => Get.snackbar(
-        'Ad completed',
-        'Your ad view is being verified. Every 1,000 verified ads earn 5 coins.',
-        snackPosition: SnackPosition.BOTTOM,
+  Future<void> _applyForPayout() async {
+    final accountController = TextEditingController();
+    var method = 'bKash';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          backgroundColor: const Color(0xFF202957),
+          title: const Text('Apply for payout'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Available: ${_money(_creatorAvailable)}\n'
+                'Watch time: ${_creatorWatchMinutes.toStringAsFixed(1)} min · '
+                'Likes: $_creatorLikes\n'
+                'Your application goes directly to the admin.',
+                style: const TextStyle(color: Colors.white70, height: 1.45),
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                children: ['bKash', 'Nagad'].map((option) {
+                  return ChoiceChip(
+                    label: Text(option),
+                    selected: method == option,
+                    onSelected: (_) =>
+                        setDialogState(() => method = option),
+                    selectedColor: _accentColor,
+                    backgroundColor: _cardColor,
+                    labelStyle: const TextStyle(color: Colors.white),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: accountController,
+                keyboardType: TextInputType.phone,
+                maxLength: 11,
+                decoration: InputDecoration(
+                  labelText: '$method number',
+                  hintText: '01XXXXXXXXX',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Apply'),
+            ),
+          ],
+        ),
       ),
-      onClosed: () async {
-        await Future<void>.delayed(const Duration(seconds: 2));
-        if (mounted) _load();
-      },
     );
+    final account = accountController.text.trim();
+    accountController.dispose();
+    if (confirmed != true) return;
+    try {
+      await SupabaseAuth.supabase.rpc(
+        'apply_for_payout',
+        params: {'p_method': method, 'p_account_number': account},
+      );
+      Get.snackbar(
+        'Application sent',
+        'Your payout application went directly to the admin.',
+        snackPosition: SnackPosition.BOTTOM,
+      );
+      await _load();
+    } catch (error) {
+      Get.snackbar(
+        'Could not apply',
+        error.toString(),
+        snackPosition: SnackPosition.BOTTOM,
+      );
+    }
   }
 
   @override
@@ -395,6 +506,56 @@ class _WalletScreenState extends State<WalletScreen> {
               children: [
                 _BalanceCard(balance: _balance),
                 const SizedBox(height: 12),
+                _Panel(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text('Creator earnings', style: _sectionStyle),
+                      const SizedBox(height: 6),
+                      Text(
+                        '${_creatorWatchMinutes.toStringAsFixed(1)} watch-minutes · '
+                        '$_creatorLikes likes\n'
+                        '1,000 watch-minutes = Tk 20 · each like = Tk 0.02\n'
+                        'Available: ${_money(_creatorAvailable)} of Tk 100',
+                        style: GoogleFonts.poppins(
+                          color: _mutedText,
+                          fontSize: 12,
+                          height: 1.5,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(999),
+                        child: LinearProgressIndicator(
+                          value: (_creatorAvailable / 100).clamp(0, 1),
+                          minHeight: 9,
+                          backgroundColor: Colors.white12,
+                          color: const Color(0xFF34D399),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        height: 52,
+                        child: FilledButton.icon(
+                          onPressed: _creatorEligible ? _applyForPayout : null,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: _accentColor,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                          ),
+                          icon: const Icon(Icons.send_rounded),
+                          label: Text(
+                            _creatorEligible
+                                ? 'Apply with bKash / Nagad'
+                                : 'Apply at Tk 100',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12), 
                 SizedBox(
                   height: 54,
                   child: OutlinedButton.icon(
@@ -424,71 +585,35 @@ class _WalletScreenState extends State<WalletScreen> {
                 LayoutBuilder(
                   builder: (context, constraints) {
                     final narrow = constraints.maxWidth < 360;
-                    final videoCard = _EarningCard(
-                      amount: _videoEarning,
-                      label: 'Video earning',
-                      detail: 'Likes · views · comments',
-                      icon: Icons.play_circle_outline_rounded,
+                    final watchCard = _EarningCard(
+                      amount: _creatorWatchMinutes / 1000 * 20,
+                      label: 'Watch-time earning',
+                      detail:
+                          '${_creatorWatchMinutes.toStringAsFixed(1)} min · Tk 20 / 1,000 min',
+                      icon: Icons.schedule_rounded,
                     );
-                    final adCard = _EarningCard(
-                      amount: _adEarning,
-                      label: 'Watch ads earning',
-                      detail: 'Verified rewarded ads',
-                      icon: Icons.smart_display_outlined,
+                    final likesCard = _EarningCard(
+                      amount: _creatorLikes * 0.02,
+                      label: 'Likes earning',
+                      detail: '$_creatorLikes likes · Tk 0.02 each',
+                      icon: Icons.favorite_rounded,
                     );
                     return narrow
                         ? Column(
                             children: [
-                              videoCard,
+                              watchCard,
                               const SizedBox(height: 10),
-                              adCard,
+                              likesCard,
                             ],
                           )
                         : Row(
                             children: [
-                              Expanded(child: videoCard),
+                              Expanded(child: watchCard),
                               const SizedBox(width: 10),
-                              Expanded(child: adCard),
+                              Expanded(child: likesCard),
                             ],
                           );
                   },
-                ),
-                const SizedBox(height: 12),
-                _RewardedAdCoinsCard(
-                  verifiedAdViews: _verifiedAdViews,
-                  earnedCoins: _earnedAdCoins,
-                ),
-                const SizedBox(height: 12),
-                ValueListenableBuilder<bool>(
-                  valueListenable: RewardedAdWidget.isReady,
-                  builder: (context, ready, _) => SizedBox(
-                    height: 56,
-                    child: FilledButton.icon(
-                      onPressed: _showRewardedAd,
-                      style: FilledButton.styleFrom(
-                        backgroundColor: _accentColor,
-                        disabledBackgroundColor: _accentColor.withValues(
-                          alpha: 0.45,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                      ),
-                      icon: const Icon(Icons.play_arrow_rounded),
-                      label: Text(
-                        ready
-                            ? 'Watch ads to earn coins'
-                            : 'Loading a rewarded ad…',
-                        style: const TextStyle(color: Colors.white),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Every 1,000 verified ads earn 5 coins. 1 coin = 0.01 TK; 10,000 coins = 100 TK.',
-                  textAlign: TextAlign.center,
-                  style: GoogleFonts.poppins(color: _mutedText, fontSize: 11),
                 ),
                 const SizedBox(height: 20),
                 Row(
@@ -503,15 +628,15 @@ class _WalletScreenState extends State<WalletScreen> {
                   const _EmptyState(
                     icon: Icons.receipt_long_outlined,
                     title: 'No earnings yet',
-                    message: 'Completed ad rewards will appear here.',
+                    message: 'Creator earnings and payouts will appear here.',
                   )
                 else ...[
                   ..._transactions.map(
                     (row) => _HistoryCard(
-                      title: row['description']?.toString() ?? 'Ad reward',
+                      title: row['description']?.toString() ?? 'Creator earning',
                       subtitle: _formatDate(row['created_at']),
                       amount: _money(_asDouble(row['amount'])),
-                      icon: Icons.smart_display_outlined,
+                      icon: Icons.payments_outlined,
                     ),
                   ),
                   ..._withdrawals.map(
@@ -643,13 +768,13 @@ class _WithdrawScreenState extends State<WithdrawScreen> {
                   ),
                   decoration: const InputDecoration(
                     labelText: 'Amount (৳)',
-                    hintText: 'Minimum Tk 100 (10,000 coins)',
+                    hintText: 'Minimum Tk 100',
                     prefixIcon: Icon(Icons.payments_outlined),
                   ),
                   validator: (value) {
                     final amount = double.tryParse(value?.trim() ?? '');
                     if (amount == null || amount < 100) {
-                      return 'Minimum withdrawal is Tk 100 (10,000 coins).';
+                      return 'Minimum withdrawal is Tk 100.';
                     }
                     if (amount > widget.balance) {
                       return 'Amount is greater than your available balance.';
@@ -1202,74 +1327,29 @@ class _CreatorPage extends StatelessWidget {
               ],
       ),
       floatingActionButton: floatingActionButton,
-      body: SafeArea(
-        top: false,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720),
-            child: onRefresh == null
-                ? child
-                : RefreshIndicator(onRefresh: onRefresh!, child: child),
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF0B1120), Color(0xFF141B3D), Color(0xFF1E1B4B)],
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _RewardedAdCoinsCard extends StatelessWidget {
-  const _RewardedAdCoinsCard({
-    required this.verifiedAdViews,
-    required this.earnedCoins,
-  });
-
-  final int verifiedAdViews;
-  final int earnedCoins;
-
-  @override
-  Widget build(BuildContext context) {
-    const adsPerCoin = 200;
-    final progress = verifiedAdViews % adsPerCoin;
-    final adsUntilNextCoin = adsPerCoin - progress;
-
-    return _Panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.monetization_on_rounded, color: Colors.amber),
-              const SizedBox(width: 9),
-              Expanded(child: Text('Lifetime ad coins', style: _sectionStyle)),
-              Text('$earnedCoins coins', style: _valueStyle),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '$verifiedAdViews verified ads · 1,000 ads earn 5 coins.',
-            style: GoogleFonts.poppins(color: _mutedText, fontSize: 12),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '1 coin = Tk 0.01 · 10,000 coins = Tk 100 minimum withdrawal.',
-            style: GoogleFonts.poppins(color: _mutedText, fontSize: 12),
-          ),
-          const SizedBox(height: 12),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(6),
-            child: LinearProgressIndicator(
-              value: progress / adsPerCoin,
-              minHeight: 7,
-              backgroundColor: Colors.white12,
-              color: _accentColor,
+        child: SafeArea(
+          top: false,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: onRefresh == null
+                  ? child
+                  : RefreshIndicator(
+                      onRefresh: onRefresh!,
+                      color: const Color(0xFF60A5FA),
+                      child: child,
+                    ),
             ),
           ),
-          const SizedBox(height: 5),
-          Text(
-            '$adsUntilNextCoin verified ads to the next coin',
-            style: GoogleFonts.poppins(color: _mutedText, fontSize: 11),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -1281,32 +1361,111 @@ class _BalanceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(22),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [Color(0xFF633CE5), Color(0xFF8748EE)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(26),
+      child: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            colors: [Color(0xFF2563EB), Color(0xFF6D5DF6), Color(0xFF9333EA)],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
         ),
-        borderRadius: BorderRadius.circular(24),
-      ),
-      child: Column(
-        children: [
-          const Icon(Icons.account_balance_wallet_outlined, size: 28),
-          const SizedBox(height: 8),
-          Text(
-            _money(balance),
-            style: GoogleFonts.poppins(
-              fontSize: 31,
-              fontWeight: FontWeight.w700,
+        child: Stack(
+          children: [
+            Positioned(
+              right: -34,
+              top: -44,
+              child: Container(
+                width: 150,
+                height: 150,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                ),
+              ),
             ),
-          ),
-          Text(
-            'Available balance',
-            style: GoogleFonts.poppins(color: Colors.white70, fontSize: 13),
-          ),
-        ],
+            Positioned(
+              right: 42,
+              bottom: -58,
+              child: Container(
+                width: 120,
+                height: 120,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.08),
+                  shape: BoxShape.circle,
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(22, 20, 22, 22),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Icon(
+                          Icons.account_balance_wallet_rounded,
+                          color: Colors.white,
+                          size: 21,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        'Available balance',
+                        style: GoogleFonts.poppins(
+                          color: Colors.white70,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      _money(balance),
+                      style: GoogleFonts.poppins(
+                        color: Colors.white,
+                        fontSize: 36,
+                        fontWeight: FontWeight.w800,
+                        height: 1.05,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      'Creator earnings · payout via bKash / Nagad',
+                      style: GoogleFonts.poppins(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1331,13 +1490,34 @@ class _EarningCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, color: Colors.white70, size: 23),
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [Color(0xFF3B82F6), Color(0xFF8B5CF6)],
+              ),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(icon, color: Colors.white, size: 20),
+          ),
           const SizedBox(height: 12),
-          Text(_money(amount), style: _valueStyle),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(_money(amount), style: _valueStyle),
+          ),
           const SizedBox(height: 3),
-          Text(label, style: _sectionStyle),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: _sectionStyle,
+          ),
           Text(
             detail,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
             style: GoogleFonts.poppins(color: _mutedText, fontSize: 11),
           ),
         ],
@@ -1369,16 +1549,28 @@ class _MetricTile extends StatelessWidget {
         child: Column(
           children: [
             Container(
-              height: 36,
-              width: 36,
+              height: 40,
+              width: 40,
               decoration: BoxDecoration(
-                color: color,
-                borderRadius: BorderRadius.circular(12),
+                gradient: LinearGradient(
+                  colors: [color, color.withValues(alpha: 0.65)],
+                ),
+                borderRadius: BorderRadius.circular(13),
+                boxShadow: [
+                  BoxShadow(
+                    color: color.withValues(alpha: 0.4),
+                    blurRadius: 12,
+                    offset: const Offset(0, 5),
+                  ),
+                ],
               ),
-              child: Icon(icon, color: Colors.white, size: 20),
+              child: Icon(icon, color: Colors.white, size: 21),
             ),
-            const SizedBox(height: 8),
-            Text(value, style: _valueStyle),
+            const SizedBox(height: 10),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(value, style: _valueStyle),
+            ),
             Text(
               label,
               textAlign: TextAlign.center,
@@ -1398,11 +1590,25 @@ class _Panel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(17),
       decoration: BoxDecoration(
-        color: _cardColor,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.07)),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Colors.white.withValues(alpha: 0.09),
+            Colors.white.withValues(alpha: 0.045),
+          ],
+        ),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.22),
+            blurRadius: 18,
+            offset: const Offset(0, 8),
+          ),
+        ],
       ),
       child: child,
     );
@@ -1456,8 +1662,9 @@ class _VideoPerformanceCard extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: _cardColor.withValues(alpha: 0.75),
-        borderRadius: BorderRadius.circular(16),
+        color: Colors.white.withValues(alpha: 0.055),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.09)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1702,8 +1909,9 @@ class _HistoryCard extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: _cardColor.withValues(alpha: 0.75),
-        borderRadius: BorderRadius.circular(15),
+        color: Colors.white.withValues(alpha: 0.055),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.09)),
       ),
       child: Row(
         children: [

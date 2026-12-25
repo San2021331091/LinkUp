@@ -155,3 +155,12 @@ supabase/migrations/*
 !supabase/functions/linkup-ai/index.ts
 !supabase/functions/generate-linkup-video/
 !supabase/functions/generate-linkup-video/index.ts
+
+# Cloudflare Worker local secrets (api/.dev.vars.example stays tracked)
+api/.dev.vars
+api/.wrangler/
+.wrangler/
+
+# Local Android values (AdMob app ID, Netlify host).
+# strings.xml.example stays tracked as the template.
+android/app/src/main/res/values/strings.xml

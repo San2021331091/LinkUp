@@ -10,7 +10,8 @@ class JamendoTrackPickerSheet extends StatefulWidget {
   const JamendoTrackPickerSheet({super.key});
 
   @override
-  State<JamendoTrackPickerSheet> createState() => _JamendoTrackPickerSheetState();
+  State<JamendoTrackPickerSheet> createState() =>
+      _JamendoTrackPickerSheetState();
 }
 
 class _JamendoTrackPickerSheetState extends State<JamendoTrackPickerSheet> {
@@ -36,14 +37,32 @@ class _JamendoTrackPickerSheetState extends State<JamendoTrackPickerSheet> {
 
   int _searchRequestId = 0;
 
+  Timer? _debounce;
+
+  /// Live search: results update as letters are typed.
+  void _onSearchChanged(String value) {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 450), () {
+      if (!mounted) return;
+      if (value.trim().isEmpty) {
+        unawaited(_search(trending: true));
+      } else if (value.trim().length >= 2) {
+        unawaited(_search());
+      }
+    });
+  }
+
   @override
   void initState() {
     super.initState();
     unawaited(_openPreviewPlayer());
+    // Show popular tracks immediately, before searching.
+    unawaited(_search(trending: true));
   }
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _searchRequestId++;
     _searchController.dispose();
     if (_isPreviewPlayerReady) {
@@ -94,7 +113,8 @@ class _JamendoTrackPickerSheetState extends State<JamendoTrackPickerSheet> {
         await _previewPlayer.stopPlayer();
       }
 
-      final streamUri = _previewUris[track.id] ??
+      final streamUri =
+          _previewUris[track.id] ??
           await _musicService.getPreviewStreamUri(track);
       _previewUris[track.id] = streamUri;
 
@@ -133,10 +153,10 @@ class _JamendoTrackPickerSheetState extends State<JamendoTrackPickerSheet> {
     );
   }
 
-  Future<void> _search() async {
-    final query = _searchController.text.trim();
+  Future<void> _search({bool trending = false}) async {
+    final query = trending ? '' : _searchController.text.trim();
 
-    if (query.length < 2) {
+    if (!trending && query.length < 2) {
       setState(() {
         _errorMessage = 'Enter at least two characters to search.';
         _tracks = const [];
@@ -172,7 +192,7 @@ class _JamendoTrackPickerSheetState extends State<JamendoTrackPickerSheet> {
       }
 
       setState(() {
-        _errorMessage = 'Could not search Jamendo: $error';
+        _errorMessage = 'Could not search LinkUp Audio: $error';
       });
     } finally {
       if (mounted && requestId == _searchRequestId) {
@@ -201,7 +221,7 @@ class _JamendoTrackPickerSheetState extends State<JamendoTrackPickerSheet> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                'Choose music',
+                'LinkUp Audio',
                 style: GoogleFonts.poppins(
                   color: Colors.white,
                   fontSize: 20,
@@ -212,7 +232,7 @@ class _JamendoTrackPickerSheetState extends State<JamendoTrackPickerSheet> {
               const SizedBox(height: 6),
 
               Text(
-                'Choose a downloadable track to add to your video. Artist and license credits are included.',
+                'Full songs from LinkUp Audio. Tap one to add it to your video.',
                 style: GoogleFonts.poppins(
                   color: const Color(0xFFBAC7DF),
                   fontSize: 12,
@@ -228,10 +248,11 @@ class _JamendoTrackPickerSheetState extends State<JamendoTrackPickerSheet> {
                     child: TextField(
                       controller: _searchController,
                       textInputAction: TextInputAction.search,
-                      onSubmitted: (_) => _search(),
+                      onChanged: _onSearchChanged,
+                      onSubmitted: (_) => _search(), 
                       style: const TextStyle(color: Colors.white),
                       decoration: InputDecoration(
-                        hintText: 'Search Jamendo',
+                        hintText: 'Search LinkUp Audio',
                         prefixIcon: const Icon(Icons.search_rounded),
                         filled: true,
                         fillColor: Colors.white.withValues(alpha: 0.07),
@@ -263,7 +284,8 @@ class _JamendoTrackPickerSheetState extends State<JamendoTrackPickerSheet> {
                     : _tracks.isEmpty
                     ? Center(
                         child: Text(
-                          _errorMessage ?? 'Search Jamendo to discover music.',
+                          _errorMessage ??
+                              'Search LinkUp Audio to discover music.',
                           textAlign: TextAlign.center,
                           style: GoogleFonts.poppins(
                             color: const Color(0xFFBAC7DF),
@@ -334,7 +356,7 @@ class _JamendoTrackPickerSheetState extends State<JamendoTrackPickerSheet> {
                                         : 'Preview ${track.title}',
                                     onPressed:
                                         !_isPreviewPlayerReady ||
-                                                _loadingPreviewTrackId != null
+                                            _loadingPreviewTrackId != null
                                         ? null
                                         : () => _togglePreview(track),
                                     icon: isLoadingPreview
@@ -359,10 +381,10 @@ class _JamendoTrackPickerSheetState extends State<JamendoTrackPickerSheet> {
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     children: [
                                       const Icon(
-                                          Icons.add_circle_outline_rounded,
-                                          color: Color(0xFF93C5FD),
-                                          size: 19,
-                                        ),
+                                        Icons.add_circle_outline_rounded,
+                                        color: Color(0xFF93C5FD),
+                                        size: 19,
+                                      ),
                                       const SizedBox(height: 3),
                                       Text(
                                         _duration(track.durationSeconds),

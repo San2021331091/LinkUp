@@ -48,13 +48,19 @@ class VideoEditorDraft {
     required Map<String, dynamic> settings,
     File? music,
     File? overlay,
+    File? background,
   }) async {
     final root = await _root();
     await root.create(recursive: true);
     final previous = await load();
     final directory = await root.createTemp('draft-');
     final saved = Map<String, dynamic>.of(settings);
-    final sources = {'video': video, 'music': music, 'overlay': overlay};
+    final sources = {
+      'video': video,
+      'music': music,
+      'overlay': overlay,
+      'background': background,
+    };
     final revision = directory.uri.pathSegments
         .where((part) => part.isNotEmpty)
         .last;

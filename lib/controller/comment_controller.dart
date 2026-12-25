@@ -5,6 +5,7 @@ import 'package:vibely/models/comment.dart';
 import 'package:vibely/models/user.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/controller/video_feed_controller.dart';
+import 'package:vibely/services/notification_inbox_service.dart';
 import 'package:uuid/uuid.dart';
 
 class CommentController extends GetxController {
@@ -106,9 +107,27 @@ class CommentController extends GetxController {
         }
       }
 
+      // Inbox: tell the video owner about the comment.
+      try {
+        final videoRow = await supabase
+            .from('videos')
+            .select('user_id')
+            .eq('id', videoId)
+            .maybeSingle();
+        await NotificationInboxService.notify(
+          recipientId: videoRow?['user_id']?.toString(),
+          type: 'comment',
+          videoId: videoId,
+          commentText: text,
+        );
+      } catch (_) {
+        // Notification is best-effort; the comment already saved.
+      }
+
       // Increment video comment count
       if (Get.isRegistered<VideoFeedController>()) {
         final videoController = Get.find<VideoFeedController>();
+        videoController.logComment(videoId);
         await videoController.incrementCommentsCount(videoId);
       }
     } catch (e) {

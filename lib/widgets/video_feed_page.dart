@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:share_plus/share_plus.dart';
@@ -11,6 +12,9 @@ import 'package:vibely/controller/video_feed_controller.dart';
 import 'package:vibely/models/video.dart';
 import 'package:vibely/screens/profile_screen.dart';
 import 'package:vibely/screens/live_stream_screen.dart';
+import 'package:vibely/screens/notifications_screen.dart';
+import 'package:vibely/services/notification_inbox_service.dart';
+import 'package:vibely/services/linkup_deep_link_service.dart';
 import 'package:vibely/services/video_download_service.dart';
 import 'package:vibely/widgets/comment_sheet.dart';
 import 'package:vibely/widgets/follow_button.dart';
@@ -46,6 +50,25 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
   late final PageController _pageController;
   late int _currentPage;
   final Set<String> _expandedCaptions = {};
+  String? _watchVideoId;
+  DateTime? _watchStartedAt;
+
+  void _flushWatchLog() {
+    final videoId = _watchVideoId;
+    final startedAt = _watchStartedAt;
+    _watchVideoId = null;
+    _watchStartedAt = null;
+    if (videoId == null || startedAt == null) return;
+    final seconds =
+        DateTime.now().difference(startedAt).inMilliseconds / 1000;
+    controller.logWatch(videoId, seconds);
+  }
+
+  void _startWatchLog(String? videoId) {
+    _flushWatchLog();
+    _watchVideoId = videoId;
+    _watchStartedAt = DateTime.now();
+  }
 
   bool get _isFollowing => widget.mode == FeedMode.following;
 
@@ -64,6 +87,7 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
         : controller.forYouPageIndex.value;
     _pageController = PageController(initialPage: _currentPage);
 
+    NotificationInboxService.startListening();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (_isFollowing) {
@@ -76,6 +100,7 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
 
   @override
   void dispose() {
+    _flushWatchLog();
     _pageController.dispose();
     super.dispose();
   }
@@ -111,6 +136,20 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
     }
   }
 
+  Future<void> _openNotifications() async {
+    controller.pauseFeedPlayback();
+    try {
+      await Get.to(
+        () => NotificationsScreen(
+          onOpenVideoInForYou: widget.onSwitchToForYou,
+        ),
+      );
+    } finally {
+      unawaited(NotificationInboxService.refreshUnread());
+      if (mounted) controller.resumeFeedPlayback();
+    }
+  }
+
   Future<void> _openAiChat() async {
     controller.pauseFeedPlayback();
     try {
@@ -134,8 +173,10 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
   }
 
   void _shareVideo(Video video) {
-    final url = video.videoUrl?.trim() ?? '';
-    if (url.isEmpty) {
+    // Share LinkUp's own link (TikTok-style relink), never the raw
+    // Cloudinary file URL. Opening it lands on this post in For You.
+    final videoId = video.id?.trim() ?? '';
+    if (videoId.isEmpty) {
       Get.snackbar(
         'Unavailable',
         'No shareable link is available for this video yet.',
@@ -145,10 +186,15 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
       );
       return;
     }
+    final link = LinkUpDeepLinkService.videoUri(
+      videoId: videoId,
+      baseUrl: dotenv.isInitialized ? dotenv.env['NETLIFY_URL'] : null,
+    );
     final title = video.artistSongName?.trim() ?? '';
     final message = title.isNotEmpty
-        ? 'Watch "$title" on LinkUp!\n$url'
-        : 'Watch this video on LinkUp!\n$url';
+        ? 'Watch "$title" on LinkUp!\n$link'
+        : 'Watch this video on LinkUp!\n$link';
+    controller.logShare(videoId);
     SharePlus.instance.share(ShareParams(text: message));
   }
 
@@ -182,6 +228,31 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
         colorText: Colors.white,
       );
     }
+  }
+
+  /// e.g. "24 Dec 2026 · 2h ago" — the post date is always shown.
+  String _formatVideoDate(DateTime? createdAt) {
+    if (createdAt == null) return '';
+    final local = createdAt.toLocal();
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final date = '${local.day} ${months[local.month - 1]} ${local.year}';
+    final age = DateTime.now().difference(local);
+    final String relative;
+    if (age.inMinutes < 1) {
+      relative = 'just now';
+    } else if (age.inMinutes < 60) {
+      relative = '${age.inMinutes}m ago';
+    } else if (age.inHours < 24) {
+      relative = '${age.inHours}h ago';
+    } else if (age.inDays < 30) {
+      relative = '${age.inDays}d ago';
+    } else {
+      return date;
+    }
+    return '$date · $relative';
   }
 
   String _formatCount(int value) {
@@ -233,13 +304,21 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
                 }
 
                 return PageView.builder(
+                  // The session changes when a video is opened into For You
+                  // from a profile/link, so the feed starts on that video
+                  // instead of restoring the previous scroll position.
                   key: PageStorageKey(
-                    _isFollowing ? 'following_feed' : 'for_you_feed',
+                    _isFollowing
+                        ? 'following_feed'
+                        : 'for_you_feed_${controller.forYouFeedSession.value}',
                   ),
                   controller: _pageController,
                   scrollDirection: Axis.vertical,
                   itemCount: videos.length,
                   onPageChanged: (index) {
+                    _startWatchLog(
+                      index < videos.length ? videos[index].id : null,
+                    );
                     setState(() => _currentPage = index);
                     if (_isFollowing) {
                       controller.followingPageIndex.value = index;
@@ -377,10 +456,22 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
             ),
           ),
 
-          // Mute & Refresh controls
+          // Inbox bell, Mute & Refresh controls
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              ValueListenableBuilder<int>(
+                valueListenable: NotificationInboxService.unreadCount,
+                builder: (context, unread, _) => _GlassIconButton(
+                  tooltip: unread > 0
+                      ? '$unread new notification${unread == 1 ? '' : 's'}'
+                      : 'Notifications',
+                  icon: Icons.notifications_rounded,
+                  badgeCount: unread,
+                  onTap: _openNotifications,
+                ),
+              ),
+              const SizedBox(width: 8),
               Obx(
                 () => _GlassIconButton(
                   tooltip: controller.isMuted.value ? 'Unmute' : 'Mute',
@@ -395,10 +486,18 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
                 final loading = _isFollowing
                     ? controller.isLoadingFollowing.value
                     : controller.isLoadingForYou.value;
+                // No auto refresh: new videos only appear after tapping
+                // this button. The badge says how many are waiting.
+                final pending = _isFollowing
+                    ? 0
+                    : controller.pendingNewVideoCount.value;
                 return _GlassIconButton(
-                  tooltip: 'Refresh feed',
+                  tooltip: pending > 0
+                      ? '$pending new video${pending == 1 ? '' : 's'} — tap to refresh'
+                      : 'Refresh feed',
                   icon: Icons.refresh_rounded,
                   isSpinning: loading,
+                  badgeCount: pending,
                   onTap: loading ? null : _refreshFeed,
                 );
               }),
@@ -800,11 +899,26 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
     final isExpanded = _expandedCaptions.contains(videoId);
     final title = video.artistSongName?.trim() ?? '';
     final audioTrackName = video.feedAudioTrackName ?? '';
-    final description = video.descriptionTags?.trim() ?? '';
+    final description = video.cleanDescription;
     final canFollow = creatorId.isNotEmpty && creatorId != currentUserId;
 
+    void toggleCaption() {
+      if (videoId.isEmpty) return;
+      setState(() {
+        if (isExpanded) {
+          _expandedCaptions.remove(videoId);
+        } else {
+          _expandedCaptions.add(videoId);
+        }
+      });
+    }
+
     return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: maxHeight.clamp(90.0, 260.0)),
+      constraints: BoxConstraints(
+        maxHeight: isExpanded
+            ? (maxHeight * 1.6).clamp(180.0, 420.0)
+            : maxHeight.clamp(90.0, 260.0),
+      ),
       child: SingleChildScrollView(
         physics: isExpanded
             ? const BouncingScrollPhysics()
@@ -855,81 +969,144 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
                 );
               }),
 
-            if (title.isNotEmpty) ...[
-              const SizedBox(height: 6),
+            if (_formatVideoDate(video.createdAt).isNotEmpty) ...[
+              const SizedBox(height: 3),
               Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(
-                    Icons.movie_creation_outlined,
-                    color: Color(0xFFB49BFF),
-                    size: 16,
+                  Icon(
+                    Icons.calendar_today_rounded,
+                    color: Colors.white.withValues(alpha: 0.75),
+                    size: 12,
                   ),
                   const SizedBox(width: 5),
-                  Expanded(
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.poppins(
-                        color: Colors.white.withValues(alpha: 0.95),
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        shadows: const [
-                          Shadow(color: Colors.black54, blurRadius: 6),
-                        ],
-                      ),
+                  Text(
+                    _formatVideoDate(video.createdAt),
+                    style: GoogleFonts.poppins(
+                      color: Colors.white.withValues(alpha: 0.82),
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                      shadows: const [
+                        Shadow(color: Colors.black54, blurRadius: 6),
+                      ],
                     ),
                   ),
                 ],
               ),
             ],
 
-            if (audioTrackName.isNotEmpty) ...[
-              const SizedBox(height: 5),
-              Row(
-                children: [
-                  const Icon(
-                    Icons.music_note_rounded,
-                    color: Color(0xFF60A5FA),
-                    size: 15,
-                  ),
-                  const SizedBox(width: 5),
-                  Expanded(
-                    child: Text(
-                      audioTrackName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.poppins(
-                        color: Colors.white.withValues(alpha: 0.86),
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        shadows: const [
-                          Shadow(color: Colors.black54, blurRadius: 6),
-                        ],
+            if (title.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: toggleCaption,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Padding(
+                      padding: EdgeInsets.only(top: 1),
+                      child: Icon(
+                        Icons.movie_creation_outlined,
+                        color: Color(0xFFB49BFF),
+                        size: 16,
                       ),
                     ),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        title,
+                        maxLines: isExpanded ? null : 1,
+                        overflow: isExpanded
+                            ? TextOverflow.visible
+                            : TextOverflow.ellipsis,
+                        style: GoogleFonts.poppins(
+                          color: Colors.white.withValues(alpha: 0.95),
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          height: 1.35,
+                          shadows: const [
+                            Shadow(color: Colors.black54, blurRadius: 6),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (title.length > 40 || description.length > 90)
+                      Icon(
+                        isExpanded
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
+                        color: Colors.white.withValues(alpha: 0.85),
+                        size: 18,
+                      ),
+                  ],
+                ),
+              ),
+            ],
+
+            // Facebook Reels-style audio label: black pill box with
+            // a music note and the audio name, on the video itself.
+            if (audioTrackName.isNotEmpty) ...[
+              const SizedBox(height: 7),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: toggleCaption,
+                  child: Container(
+                    constraints: const BoxConstraints(maxWidth: 280),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.18),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.music_note_rounded,
+                          color: Colors.white,
+                          size: 15,
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            audioTrackName,
+                            maxLines: isExpanded ? null : 1,
+                            overflow: isExpanded
+                                ? TextOverflow.visible
+                                : TextOverflow.ellipsis,
+                            style: GoogleFonts.poppins(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              height: 1.3,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ],
+                ),
               ),
             ],
 
             if (description.isNotEmpty) ...[
               const SizedBox(height: 5),
               GestureDetector(
-                onTap: () {
-                  if (videoId.isEmpty) return;
-                  setState(() {
-                    if (isExpanded) {
-                      _expandedCaptions.remove(videoId);
-                    } else {
-                      _expandedCaptions.add(videoId);
-                    }
-                  });
-                },
+                behavior: HitTestBehavior.opaque,
+                onTap: toggleCaption,
                 child: Text.rich(
                   _buildStyledCaptionSpan(description),
-                  maxLines: isExpanded ? 8 : 2,
-                  overflow: TextOverflow.ellipsis,
+                  maxLines: isExpanded ? null : 2,
+                  overflow: isExpanded
+                      ? TextOverflow.visible
+                      : TextOverflow.ellipsis,
                 ),
               ),
             ],
@@ -1135,12 +1312,14 @@ class _GlassIconButton extends StatelessWidget {
   final String tooltip;
   final VoidCallback? onTap;
   final bool isSpinning;
+  final int badgeCount;
 
   const _GlassIconButton({
     required this.icon,
     required this.tooltip,
     this.onTap,
     this.isSpinning = false,
+    this.badgeCount = 0,
   });
 
   @override
@@ -1149,13 +1328,16 @@ class _GlassIconButton extends StatelessWidget {
       message: tooltip,
       child: GestureDetector(
         onTap: onTap,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(20),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-            child: Container(
-              width: 38,
-              height: 38,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(20),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                child: Container(
+                  width: 38,
+                  height: 38,
               decoration: BoxDecoration(
                 color: Colors.black.withValues(alpha: 0.42),
                 shape: BoxShape.circle,
@@ -1169,13 +1351,39 @@ class _GlassIconButton extends StatelessWidget {
                         color: Colors.white,
                       ),
                     )
-                  : Icon(
-                      icon,
-                      color: onTap == null ? Colors.white30 : Colors.white,
-                      size: 20,
-                    ),
+                      : Icon(
+                          icon,
+                          color: onTap == null ? Colors.white30 : Colors.white,
+                          size: 20,
+                        ),
+                ),
+              ),
             ),
-          ),
+            if (badgeCount > 0)
+              Positioned(
+                right: -5,
+                top: -5,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFF3B5C),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.black, width: 1.5),
+                  ),
+                  child: Text(
+                    badgeCount > 99 ? '99+' : '$badgeCount',
+                    style: GoogleFonts.poppins(
+                      color: Colors.white,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
     );

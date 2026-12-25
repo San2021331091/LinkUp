@@ -1,8 +1,7 @@
-import 'package:supabase_flutter/supabase_flutter.dart' show FunctionException;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:vibely/services/linkup_api_service.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:get/get.dart' hide navigator;
 import 'package:google_fonts/google_fonts.dart';
@@ -35,8 +34,13 @@ Future<void> _waitForIceGathering(RTCPeerConnection peer) async {
 }
 
 List<Map<String, dynamic>> _parseIceServers(dynamic raw) {
-  if (raw is! List) throw StateError('The signaling server did not provide ICE servers.');
-  return raw.whereType<Map>().map((server) => Map<String, dynamic>.from(server)).toList();
+  if (raw is! List) {
+    throw StateError('The signaling server did not provide ICE servers.');
+  }
+  return raw
+      .whereType<Map>()
+      .map((server) => Map<String, dynamic>.from(server))
+      .toList();
 }
 
 class LiveStreamHostScreen extends StatefulWidget {
@@ -61,11 +65,11 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
   MediaStreamTrack? _cameraTrack;
   MediaStreamTrack? _microphoneTrack;
   String? _liveStreamId;
-  String? _liveJoinCode;
   String? _error;
   bool _busy = true;
   bool _isLive = false;
   bool _ending = false;
+  bool _allowPop = false;
   bool _microphoneEnabled = true;
   bool _cameraEnabled = true;
   bool _frontCamera = true;
@@ -105,26 +109,29 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
         throw StateError('Camera and microphone are required to go live.');
       }
 
-      final created = await SupabaseAuth.supabase.functions.invoke(
-        'create-live-stream',
-        body: {'title': widget.title},
-      );
-      final details = Map<String, dynamic>.from(created.data as Map);
+      final details = await LinkUpApiService().post('/v1/live-streams', {
+        'title': widget.title,
+      });
       _liveStreamId = details['id'] as String?;
-      _liveJoinCode = details['join_code']?.toString();
       final streamId = _liveStreamId;
-      final serverUrl = dotenv.env['LIVE_SIGNALING_URL']?.trim();
-      final accessToken = SupabaseAuth.supabase.auth.currentSession?.accessToken;
-      if (streamId == null || streamId.isEmpty || serverUrl == null || serverUrl.isEmpty || accessToken == null) {
-        throw StateError('Live signaling is not configured. Set LIVE_SIGNALING_URL and sign in again.');
+      final accessToken =
+          SupabaseAuth.supabase.auth.currentSession?.accessToken;
+      final signalingUri = streamId == null
+          ? null
+          : LinkUpApiService.signalingUri(streamId, 'host');
+      if (streamId == null ||
+          streamId.isEmpty ||
+          signalingUri == null ||
+          accessToken == null) {
+        throw StateError(
+          'Live signaling is not configured. Set LINKUP_API_URL and sign in again.',
+        );
       }
       final joined = Completer<Map<String, dynamic>>();
       _joinedCompleter = joined;
       _signaling = await LiveSignalingClient.connect(
-        serverUrl: serverUrl,
+        uri: signalingUri,
         accessToken: accessToken,
-        roomId: streamId,
-        role: 'host',
       );
       _signalingSubscription = _signaling!.messages.listen(
         _handleHostSignal,
@@ -132,9 +139,14 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
           if (!joined.isCompleted) joined.completeError(error);
         },
         onDone: () {
-          if (!joined.isCompleted) joined.completeError(StateError('Signaling connection closed.'));
+          if (!joined.isCompleted) {
+            joined.completeError(StateError('Signaling connection closed.'));
+          }
           if (mounted && _isLive && !_ending) {
-            setState(() { _isLive = false; _error = 'Connection to the live service was lost.'; });
+            setState(() {
+              _isLive = false;
+              _error = 'Connection to the live service was lost.';
+            });
           }
         },
       );
@@ -142,9 +154,9 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
       _iceServers = _parseIceServers(hello['ice_servers']);
       if (!mounted || _ending) return;
 
-      await SupabaseAuth.supabase.functions.invoke(
-        'activate-live-stream',
-        body: {'live_stream_id': _liveStreamId},
+      await LinkUpApiService().post(
+        '/v1/live-streams/$_liveStreamId/activate',
+        {},
       );
       if (!mounted) return;
       setState(() {
@@ -163,22 +175,7 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
   }
 
   String _friendlyLiveError(Object error) {
-    if (error is FunctionException) {
-      final details = error.details;
-      if (details is Map && details['error'] is String) {
-        final summary = details['error'] as String;
-        final providerDetails = details['details'];
-        if (providerDetails is List) {
-          final messages = providerDetails
-              .whereType<String>()
-              .where((message) => message.trim().isNotEmpty)
-              .join('\n');
-          if (messages.isNotEmpty) return '$summary\n$messages';
-        }
-        return summary;
-      }
-      return 'The live service returned an error (${error.status}).';
-    }
+    if (error is LinkUpApiException) return error.message;
     final message = error.toString();
     if (message.contains('Permission') || message.contains('permission')) {
       return 'Allow camera and microphone access to start a live stream.';
@@ -205,12 +202,12 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
   }
 
   Future<void> _shareLive() async {
-    final joinCode = _liveJoinCode;
-    if (joinCode == null || joinCode.isEmpty) return;
+    // No join code: viewers tap the live at the top of For You or on my profile.
     await SharePlus.instance.share(
       ShareParams(
-        text: "I'm live on LinkUp: ${widget.title}\n"
-            'Open Upload, tap “Join by code,” and enter: $joinCode',
+        text:
+            "I'm live on LinkUp: ${widget.title}\n"
+            'Open LinkUp — tap my live at the top of For You, or on my profile. No code needed.',
       ),
     );
   }
@@ -221,22 +218,31 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
         _receiveChat(message);
         break;
       case 'chat_error':
-        Get.snackbar('Live chat', message['error']?.toString() ?? 'Message could not be sent.');
+        Get.snackbar(
+          'Live chat',
+          message['error']?.toString() ?? 'Message could not be sent.',
+        );
         break;
       case 'joined':
         final completer = _joinedCompleter;
-        if (completer != null && !completer.isCompleted) completer.complete(message);
+        if (completer != null && !completer.isCompleted) {
+          completer.complete(message);
+        }
         break;
       case 'viewer_joined':
         final viewerId = message['viewer_id']?.toString();
-        if (viewerId != null && viewerId.isNotEmpty) unawaited(_offerToViewer(viewerId));
+        if (viewerId != null && viewerId.isNotEmpty) {
+          unawaited(_offerToViewer(viewerId));
+        }
         break;
       case 'answer':
         final viewerId = message['viewer_id']?.toString();
         final sdp = message['sdp']?.toString();
         final peer = viewerId == null ? null : _viewerPeers[viewerId];
         if (peer != null && sdp != null && sdp.isNotEmpty) {
-          unawaited(peer.setRemoteDescription(RTCSessionDescription(sdp, 'answer')));
+          unawaited(
+            peer.setRemoteDescription(RTCSessionDescription(sdp, 'answer')),
+          );
         }
         break;
       case 'viewer_left':
@@ -246,16 +252,21 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
         break;
       case 'error':
         final completer = _joinedCompleter;
-        final error = StateError(message['error']?.toString() ?? 'Signaling failed.');
+        final error = StateError(
+          message['error']?.toString() ?? 'Signaling failed.',
+        );
         if (completer != null && !completer.isCompleted) {
           completer.completeError(error);
-        } else if (mounted) setState(() => _error = error.message);
+        } else if (mounted)
+          setState(() => _error = error.message);
         break;
     }
   }
 
   Future<void> _offerToViewer(String viewerId) async {
-    if (_viewerPeers.containsKey(viewerId) || _cameraStream == null || _ending) return;
+    if (_cameraStream == null || _ending) return;
+    final stale = _viewerPeers.remove(viewerId);
+    if (stale != null) await _disposePeer(stale);
     try {
       final peer = await createPeerConnection({'iceServers': _iceServers});
       _viewerPeers[viewerId] = peer;
@@ -268,18 +279,26 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
       await iceComplete;
       final local = await peer.getLocalDescription();
       final sdp = local?.sdp;
-      if (sdp == null || sdp.isEmpty) throw StateError('Could not prepare the camera stream.');
+      if (sdp == null || sdp.isEmpty) {
+        throw StateError('Could not prepare the camera stream.');
+      }
       _signaling?.send({'type': 'offer', 'viewer_id': viewerId, 'sdp': sdp});
     } catch (error) {
       final peer = _viewerPeers.remove(viewerId);
       if (peer != null) await _disposePeer(peer);
-      if (mounted) setState(() => _error = 'Could not connect a viewer: $error');
+      if (mounted) {
+        setState(() => _error = 'Could not connect a viewer: $error');
+      }
     }
   }
 
   Future<void> _disposePeer(RTCPeerConnection peer) async {
-    try { await peer.close(); } catch (_) {}
-    try { await peer.dispose(); } catch (_) {}
+    try {
+      await peer.close();
+    } catch (_) {}
+    try {
+      await peer.dispose();
+    } catch (_) {}
   }
 
   Future<void> _toggleMicrophone() async {
@@ -310,18 +329,28 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
   }
 
   Future<void> _cleanupPublisher({required bool endOnServer}) async {
+    // End the stream on the server FIRST, before closing anything, so
+    // leaving this screen any way (End live, close, back button)
+    // always ends the live instead of leaving it running.
+    final endId = _liveStreamId;
+    if (endOnServer && endId != null) {
+      try {
+        await LinkUpApiService().post('/v1/live-streams/$endId/end', {});
+      } catch (_) {}
+    }
     await _signalingSubscription?.cancel();
     _signalingSubscription = null;
     final signaling = _signaling;
     _signaling = null;
     if (signaling != null) {
-      try { await signaling.close(); } catch (_) {}
+      try {
+        await signaling.close();
+      } catch (_) {}
     }
     final stream = _cameraStream;
     _cameraStream = null;
     final peers = _viewerPeers.values.toList(growable: false);
     _viewerPeers.clear();
-    final id = _liveStreamId;
     _liveStreamId = null;
 
     if (stream != null) {
@@ -334,15 +363,8 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
     try {
       _cameraRenderer.srcObject = null;
     } catch (_) {}
-    for (final peer in peers) { await _disposePeer(peer); }
-
-    if (endOnServer && id != null) {
-      try {
-        await SupabaseAuth.supabase.functions.invoke(
-          'end-live-stream',
-          body: {'live_stream_id': id},
-        );
-      } catch (_) {}
+    for (final peer in peers) {
+      await _disposePeer(peer);
     }
   }
 
@@ -350,6 +372,9 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
     if (_ending) return;
     _ending = true;
     await _cleanupPublisher(endOnServer: true);
+    if (!mounted) return;
+    setState(() => _allowPop = true);
+    await WidgetsBinding.instance.endOfFrame;
     if (mounted) Navigator.of(context, rootNavigator: true).pop();
   }
 
@@ -372,185 +397,169 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: _liveBackground,
-      body: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 8, 16, 8),
-              child: Row(
-                children: [
-                  IconButton(
-                    onPressed: _finish,
-                    icon: const Icon(Icons.close_rounded, color: Colors.white),
-                  ),
-                  Expanded(
-                    child: Text(
-                      widget.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.poppins(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w600,
-                        fontSize: 16,
-                      ),
-                    ),
-                  ),
-                  if (_isLive)
-                    const _LiveBadge(label: 'LIVE')
-                  else if (_busy)
-                    const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: Container(
-                width: double.infinity,
-                margin: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-                clipBehavior: Clip.antiAlias,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF101E31),
-                  borderRadius: BorderRadius.circular(24),
-                ),
-                child: Stack(
-                  fit: StackFit.expand,
+    // Back button / swipe-back also ends the live: the pop is held
+    // until _finish has ended the stream on the server.
+    return PopScope(
+      canPop: _allowPop,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) unawaited(_finish());
+      },
+      child: Scaffold(
+        backgroundColor: _liveBackground,
+        body: SafeArea(
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 8, 16, 8),
+                child: Row(
                   children: [
-                    RTCVideoView(_cameraRenderer, mirror: _frontCamera),
-                    if (_busy || _error != null)
-                      ColoredBox(
-                        color: Colors.black.withValues(alpha: 0.58),
-                        child: Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (_busy)
-                                  const CircularProgressIndicator(
-                                    color: Colors.white,
-                                  ),
-                                if (_error != null) ...[
-                                  const Icon(
-                                    Icons.error_outline_rounded,
-                                    color: Colors.white,
-                                    size: 36,
-                                  ),
-                                  const SizedBox(height: 10),
-                                ],
-                                const SizedBox(height: 12),
-                                Text(
-                                  _error ?? 'Connecting to the live service…',
-                                  textAlign: TextAlign.center,
-                                  style: GoogleFonts.poppins(
-                                    color: Colors.white,
-                                    fontSize: 14,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
+                    IconButton(
+                      onPressed: _finish,
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: Colors.white,
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        widget.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.poppins(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 16,
                         ),
                       ),
+                    ),
                     if (_isLive)
-                      const Positioned(
-                        left: 14,
-                        top: 14,
-                        child: _LiveBadge(label: 'LIVE'),
-                      ),
-                    if (_isLive && _liveJoinCode != null)
-                      Positioned(
-                        right: 14,
-                        top: 14,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 11,
-                            vertical: 7,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.55),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.2),
-                            ),
-                          ),
-                          child: Text(
-                            'JOIN CODE  $_liveJoinCode',
-                            style: GoogleFonts.poppins(
-                              color: Colors.white,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 1,
-                            ),
-                          ),
-                        ),
-                      ),
-                    if (_isLive)
-                      Positioned(
-                        left: 9,
-                        right: 9,
-                        bottom: 9,
-                        child: LiveChatPanel(
-                          messages: _chatMessages,
-                          onSendText: _sendChatText,
-                          onSendSticker: _sendChatSticker,
-                          onShare: () => unawaited(_shareLive()),
+                      const _LiveBadge(label: 'LIVE')
+                    else if (_busy)
+                      const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
                         ),
                       ),
                   ],
                 ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
-              child: _error != null
-                  ? SizedBox(
-                      width: double.infinity,
-                      child: FilledButton.icon(
-                        onPressed: _finish,
-                        icon: const Icon(Icons.close_rounded),
-                        label: const Text('Close'),
+              Expanded(
+                child: Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                  clipBehavior: Clip.antiAlias,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF101E31),
+                    borderRadius: BorderRadius.circular(24),
+                  ),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      RTCVideoView(_cameraRenderer, mirror: _frontCamera),
+                      if (_busy || _error != null)
+                        ColoredBox(
+                          color: Colors.black.withValues(alpha: 0.58),
+                          child: Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (_busy)
+                                    const CircularProgressIndicator(
+                                      color: Colors.white,
+                                    ),
+                                  if (_error != null) ...[
+                                    const Icon(
+                                      Icons.error_outline_rounded,
+                                      color: Colors.white,
+                                      size: 36,
+                                    ),
+                                    const SizedBox(height: 10),
+                                  ],
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    _error ?? 'Connecting to the live service…',
+                                    textAlign: TextAlign.center,
+                                    style: GoogleFonts.poppins(
+                                      color: Colors.white,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (_isLive)
+                        const Positioned(
+                          left: 14,
+                          top: 14,
+                          child: _LiveBadge(label: 'LIVE'),
+                        ),
+                      if (_isLive)
+                        Positioned(
+                          left: 9,
+                          right: 9,
+                          bottom: 9,
+                          child: LiveChatPanel(
+                            messages: _chatMessages,
+                            onSendText: _sendChatText,
+                            onSendSticker: _sendChatSticker,
+                            onShare: () => unawaited(_shareLive()),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
+                child: _error != null
+                    ? SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: _finish,
+                          icon: const Icon(Icons.close_rounded),
+                          label: const Text('Close'),
+                        ),
+                      )
+                    : Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        children: [
+                          _RoundControl(
+                            icon: _microphoneEnabled
+                                ? Icons.mic_rounded
+                                : Icons.mic_off_rounded,
+                            label: _microphoneEnabled ? 'Mute' : 'Unmute',
+                            onTap: _toggleMicrophone,
+                          ),
+                          _RoundControl(
+                            icon: _cameraEnabled
+                                ? Icons.videocam_rounded
+                                : Icons.videocam_off_rounded,
+                            label: _cameraEnabled ? 'Camera off' : 'Camera on',
+                            onTap: _toggleCamera,
+                          ),
+                          _RoundControl(
+                            icon: Icons.cameraswitch_rounded,
+                            label: 'Flip',
+                            onTap: _switchCamera,
+                          ),
+                          _RoundControl(
+                            icon: Icons.call_end_rounded,
+                            label: 'End live',
+                            onTap: _finish,
+                            destructive: true,
+                          ),
+                        ],
                       ),
-                    )
-                  : Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        _RoundControl(
-                          icon: _microphoneEnabled
-                              ? Icons.mic_rounded
-                              : Icons.mic_off_rounded,
-                          label: _microphoneEnabled ? 'Mute' : 'Unmute',
-                          onTap: _toggleMicrophone,
-                        ),
-                        _RoundControl(
-                          icon: _cameraEnabled
-                              ? Icons.videocam_rounded
-                              : Icons.videocam_off_rounded,
-                          label: _cameraEnabled ? 'Camera off' : 'Camera on',
-                          onTap: _toggleCamera,
-                        ),
-                        _RoundControl(
-                          icon: Icons.cameraswitch_rounded,
-                          label: 'Flip',
-                          onTap: _switchCamera,
-                        ),
-                        _RoundControl(
-                          icon: Icons.call_end_rounded,
-                          label: 'End live',
-                          onTap: _finish,
-                          destructive: true,
-                        ),
-                      ],
-                    ),
-            ),
-          ],
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -576,6 +585,7 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
   Completer<void>? _joinedCompleter;
   final Completer<void> _connectedCompleter = Completer<void>();
   List<Map<String, dynamic>> _iceServers = const [];
+  Timer? _readyTimer;
   String? _error;
   bool _loading = true;
 
@@ -590,37 +600,62 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
     try {
       await _rendererInitialization;
       if (!mounted) return;
-      final signalingUrl = dotenv.env['LIVE_SIGNALING_URL']?.trim();
-      final accessToken = SupabaseAuth.supabase.auth.currentSession?.accessToken;
+      final accessToken =
+          SupabaseAuth.supabase.auth.currentSession?.accessToken;
       final streamId = widget.stream['id']?.toString();
-      if (signalingUrl == null || signalingUrl.isEmpty || accessToken == null || streamId == null || streamId.isEmpty) {
-        throw StateError('Live signaling is not configured.');
+      final signalingUri = streamId == null
+          ? null
+          : LinkUpApiService.signalingUri(streamId, 'viewer');
+      if (signalingUri == null ||
+          accessToken == null ||
+          streamId == null ||
+          streamId.isEmpty) {
+        throw StateError(
+          'Live signaling is not configured. Set LINKUP_API_URL and sign in again.',
+        );
       }
       final joined = Completer<void>();
       _joinedCompleter = joined;
       _signaling = await LiveSignalingClient.connect(
-        serverUrl: signalingUrl,
+        uri: signalingUri,
         accessToken: accessToken,
-        roomId: streamId,
-        role: 'viewer',
       );
       _signalingSubscription = _signaling!.messages.listen(
         _handleViewerSignal,
         onError: (Object error) {
           if (!joined.isCompleted) joined.completeError(error);
-          if (!_connectedCompleter.isCompleted) _connectedCompleter.completeError(error);
+          if (!_connectedCompleter.isCompleted) {
+            _connectedCompleter.completeError(error);
+          }
         },
         onDone: () {
-          if (!joined.isCompleted) joined.completeError(StateError('Signaling connection closed.'));
-          if (!_connectedCompleter.isCompleted) _connectedCompleter.completeError(StateError('The creator disconnected.'));
+          if (!joined.isCompleted) {
+            joined.completeError(StateError('Signaling connection closed.'));
+          }
+          if (!_connectedCompleter.isCompleted) {
+            _connectedCompleter.completeError(
+              StateError('The creator disconnected.'),
+            );
+          }
           if (mounted) setState(() => _error = 'The live connection was lost.');
         },
       );
       await joined.future.timeout(const Duration(seconds: 15));
       _signaling!.send({'type': 'ready'});
+      // If the host was reconnecting, keep asking until connected
+      // instead of failing on the first attempt.
+      _readyTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+        if (_connectedCompleter.isCompleted) {
+          _readyTimer?.cancel();
+        } else {
+          _signaling?.send({'type': 'ready'});
+        }
+      });
       await _connectedCompleter.future.timeout(
         const Duration(seconds: 35),
-        onTimeout: () => throw StateError('Could not connect to this live stream. Try again.'),
+        onTimeout: () => throw StateError(
+          'Could not connect to this live stream. Try again.',
+        ),
       );
       if (mounted) setState(() => _loading = false);
     } catch (error) {
@@ -651,28 +686,12 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
 
   Future<void> _shareLive() async {
     final title = widget.stream['title']?.toString() ?? 'Live stream';
-    var joinCode = widget.stream['join_code']?.toString().trim().toUpperCase() ?? '';
-    if (joinCode.isEmpty) {
-      final streamId = widget.stream['id']?.toString() ?? '';
-      if (streamId.isEmpty) return;
-      try {
-        final row = await SupabaseAuth.supabase
-            .from('live_streams')
-            .select('join_code')
-            .eq('id', streamId)
-            .eq('status', 'live')
-            .maybeSingle();
-        joinCode = row?['join_code']?.toString().trim().toUpperCase() ?? '';
-      } catch (_) {}
-    }
-    if (joinCode.isEmpty) {
-      Get.snackbar('Invite unavailable', 'This live has no join code.');
-      return;
-    }
+    // No join code: viewers tap the live at the top of For You or on the profile.
     await SharePlus.instance.share(
       ShareParams(
-        text: 'Join "$title" live on LinkUp.\n'
-            'Open Upload, tap “Join by code,” and enter: $joinCode',
+        text:
+            'Watch "$title" live on LinkUp.\n'
+            'Open LinkUp — tap the live at the top of For You, or on the creator profile. No code needed.',
       ),
     );
   }
@@ -683,7 +702,10 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
         _receiveChat(message);
         break;
       case 'chat_error':
-        Get.snackbar('Live chat', message['error']?.toString() ?? 'Message could not be sent.');
+        Get.snackbar(
+          'Live chat',
+          message['error']?.toString() ?? 'Message could not be sent.',
+        );
         break;
       case 'joined':
         try {
@@ -692,7 +714,9 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
           if (joined != null && !joined.isCompleted) joined.complete();
         } catch (error) {
           final joined = _joinedCompleter;
-          if (joined != null && !joined.isCompleted) joined.completeError(error);
+          if (joined != null && !joined.isCompleted) {
+            joined.completeError(error);
+          }
         }
         break;
       case 'offer':
@@ -700,14 +724,22 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
         if (sdp != null && sdp.isNotEmpty) unawaited(_answerHostOffer(sdp));
         break;
       case 'host_left':
-        if (!_connectedCompleter.isCompleted) _connectedCompleter.completeError(StateError('The creator disconnected.'));
+        if (!_connectedCompleter.isCompleted) {
+          _connectedCompleter.completeError(
+            StateError('The creator disconnected.'),
+          );
+        }
         if (mounted) setState(() => _error = 'The creator disconnected.');
         break;
       case 'error':
-        final error = StateError(message['error']?.toString() ?? 'Signaling failed.');
+        final error = StateError(
+          message['error']?.toString() ?? 'Signaling failed.',
+        );
         final joined = _joinedCompleter;
         if (joined != null && !joined.isCompleted) joined.completeError(error);
-        if (!_connectedCompleter.isCompleted) _connectedCompleter.completeError(error);
+        if (!_connectedCompleter.isCompleted) {
+          _connectedCompleter.completeError(error);
+        }
         break;
     }
   }
@@ -717,21 +749,31 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
       final peer = await createPeerConnection({'iceServers': _iceServers});
       _peer = peer;
       peer.onTrack = (event) {
-        if (event.streams.isNotEmpty) _viewerRenderer.srcObject = event.streams.first;
+        if (event.streams.isNotEmpty) {
+          _viewerRenderer.srcObject = event.streams.first;
+        }
       };
       peer.onConnectionState = (state) {
         if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
           if (!_connectedCompleter.isCompleted) _connectedCompleter.complete();
-        } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
+        } else if (state ==
+            RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
           if (!_connectedCompleter.isCompleted) {
-            _connectedCompleter.completeError(StateError('Could not connect to this live stream.'));
-          } else if (mounted) setState(() => _error = 'The live connection was lost.');
+            _connectedCompleter.completeError(
+              StateError('Could not connect to this live stream.'),
+            );
+          } else if (mounted)
+            setState(() => _error = 'The live connection was lost.');
         }
       };
-      await peer.addTransceiver(kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
-        init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly));
-      await peer.addTransceiver(kind: RTCRtpMediaType.RTCRtpMediaTypeAudio,
-        init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly));
+      await peer.addTransceiver(
+        kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
+        init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
+      );
+      await peer.addTransceiver(
+        kind: RTCRtpMediaType.RTCRtpMediaTypeAudio,
+        init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
+      );
       await peer.setRemoteDescription(RTCSessionDescription(sdp, 'offer'));
       final answer = await peer.createAnswer();
       final iceComplete = _waitForIceGathering(peer);
@@ -739,20 +781,28 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
       await iceComplete;
       final local = await peer.getLocalDescription();
       final answerSdp = local?.sdp;
-      if (answerSdp == null || answerSdp.isEmpty) throw StateError('Could not prepare the live connection.');
+      if (answerSdp == null || answerSdp.isEmpty) {
+        throw StateError('Could not prepare the live connection.');
+      }
       _signaling?.send({'type': 'answer', 'sdp': answerSdp});
     } catch (error) {
-      if (!_connectedCompleter.isCompleted) _connectedCompleter.completeError(error);
+      if (!_connectedCompleter.isCompleted) {
+        _connectedCompleter.completeError(error);
+      }
     }
   }
 
   Future<void> _cleanupViewer() async {
+    _readyTimer?.cancel();
+    _readyTimer = null;
     await _signalingSubscription?.cancel();
     _signalingSubscription = null;
     final signaling = _signaling;
     _signaling = null;
     if (signaling != null) {
-      try { await signaling.close(); } catch (_) {}
+      try {
+        await signaling.close();
+      } catch (_) {}
     }
     final peer = _peer;
     _peer = null;

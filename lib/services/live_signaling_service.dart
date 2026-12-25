@@ -4,28 +4,26 @@ import 'dart:convert';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+/// WebSocket client for live-stream signaling in the LinkUp Hono API
+/// (Durable Object per room). The URI comes from
+/// LinkUpApiService.signalingUri; there is no separate signaling
+/// server or LIVE_SIGNALING_URL anymore.
 class LiveSignalingClient {
   LiveSignalingClient._(this._channel);
 
   final WebSocketChannel _channel;
   Stream<Map<String, dynamic>> get messages => _channel.stream.map((event) {
     final decoded = jsonDecode(event as String);
-    if (decoded is! Map) throw const FormatException('Invalid signaling message.');
+    if (decoded is! Map) {
+      throw const FormatException('Invalid signaling message.');
+    }
     return Map<String, dynamic>.from(decoded);
   });
 
   static Future<LiveSignalingClient> connect({
-    required String serverUrl,
+    required Uri uri,
     required String accessToken,
-    required String roomId,
-    required String role,
   }) async {
-    final configured = Uri.parse(serverUrl.trim());
-    final uri = configured.replace(
-      scheme: configured.scheme == 'https' ? 'wss' : 'ws',
-      path: '${configured.path.replaceFirst(RegExp(r'/$'), '')}/ws',
-      queryParameters: {'room': roomId, 'role': role},
-    );
     final channel = IOWebSocketChannel.connect(
       uri,
       headers: {'Authorization': 'Bearer $accessToken'},
@@ -35,7 +33,8 @@ class LiveSignalingClient {
     return LiveSignalingClient._(channel);
   }
 
-  void send(Map<String, dynamic> message) => _channel.sink.add(jsonEncode(message));
+  void send(Map<String, dynamic> message) =>
+      _channel.sink.add(jsonEncode(message));
 
   Future<void> close() async {
     await _channel.sink.close();

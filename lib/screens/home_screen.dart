@@ -33,7 +33,7 @@ class _HomeScreenState extends State<HomeScreen>
   static const _navItems = [
     _NavItem(icon: Icons.home_rounded, label: "Home"),
     _NavItem(icon: Icons.chat_bubble_rounded, label: "Status"),
-    _NavItem(icon: Icons.explore_rounded, label: "Discover"),
+    _NavItem(icon: Icons.explore_rounded, label: "Explore"),
     _NavItem(icon: Icons.add_box_rounded, label: "Upload", isAccent: true),
     _NavItem(icon: Icons.people_rounded, label: "Following"),
     _NavItem(icon: Icons.download_rounded, label: "Downloads"),
@@ -48,7 +48,7 @@ class _HomeScreenState extends State<HomeScreen>
     _devicePicker.onSharedVideo(_openSharedVideo);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _openSharedVideo();
-      LinkUpDeepLinkService.openPendingProfile();
+      LinkUpDeepLinkService.openPendingLinks();
     });
     currentUserId = SupabaseAuth.currentUserId;
     _fabAnim = AnimationController(
@@ -62,7 +62,7 @@ class _HomeScreenState extends State<HomeScreen>
         onSwitchToUpload: () => _onNavTap(3),
       ),
       const StatusScreen(),
-      SearchScreen(),
+      const SearchScreen(),
       const UploadVideoScreen(),
       FollowingVideoScreen(
         onSwitchToForYou: () => _onNavTap(0),

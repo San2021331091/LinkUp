@@ -408,3 +408,38 @@ This project is licensed under the **MIT License**.
 ## 📥 Download
 
 - [Download APK file](https://drive.google.com/file/d/1paIyxOQAEe8Gwpt2V3ZIsGk2S5lCbKFv/view?usp=sharing)
+
+---
+
+## ☁️ Backend: Hono API on Cloudflare Workers (2026-12-24)
+
+Supabase Edge Functions are replaced by the Hono REST API in `api/`
+(deployed to Cloudflare Workers). Supabase remains for Auth, database,
+realtime, and RLS. Live-stream WebRTC signaling runs in the Worker
+(Durable Object per room), so the separate Go signaling service and
+`LIVE_SIGNALING_URL` are no longer needed. Workers AI generates
+profile/status images through the `AI` binding.
+
+Deploy (see `api/README.md` for the full secret list):
+
+```powershell
+cd E:\LinkUp\api
+npm install
+npm run check
+npx wrangler secret put SUPABASE_URL
+# ... set the remaining secrets listed in api/README.md
+npm run deploy
+```
+
+Then set `LINKUP_API_URL=https://linkup-api.<account>.workers.dev` in
+the root `.env`, run `dart run tool/prepare_client_config.dart`, and
+rebuild the app. Server secrets (OpenRouter, Tavily, Cloudinary,
+Firebase, service role) live only on the Worker, never in the app.
+
+Feed/recommendation: For You is ranked by freshness, engagement,
+views, following, and liked creator/hashtag affinity
+(`lib/services/recommendation_service.dart`); new videos never
+auto-refresh the feed (refresh-button badge instead), post dates are
+shown, and sharing sends a LinkUp deep link (`linkup://video/<id>`),
+never the Cloudinary URL. Interaction logging plus the offline
+PyTorch training pipeline live in `recommendation/`.

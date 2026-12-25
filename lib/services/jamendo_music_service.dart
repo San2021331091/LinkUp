@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/models/jamendo_track.dart';
+import 'package:vibely/services/linkup_api_service.dart';
 
 class JamendoDownloadException implements Exception {
   const JamendoDownloadException(this.message);
@@ -38,14 +40,31 @@ class JamendoMusicService {
     return key;
   }
 
-  /// Searches Jamendo's public v3 catalog.
+  /// Searches Jamendo through the LinkUp API when configured (client
+  /// ID stays on the Worker), otherwise directly with the app key.
   Future<List<JamendoTrack>> searchTracks(String query) async {
+    if (LinkUpApiService.isConfigured) {
+      final result = await LinkUpApiService().get(
+        '/v1/music/search',
+        queryParameters: {'source': 'jamendo', 'q': query},
+      );
+      final raw = result['tracks'];
+      if (raw is! List) {
+        throw const FormatException('LinkUp Audio returned an invalid track list.');
+      }
+      return raw
+          .whereType<Map>()
+          .map((item) => JamendoTrack.fromJson(Map<String, dynamic>.from(item)))
+          .where((track) => track.id.isNotEmpty)
+          .toList(growable: false);
+    }
     final response = await _dio.get<Map<String, dynamic>>(
       '/tracks',
       queryParameters: {
         'client_id': _apiKey,
         'format': 'json',
-        'search': query,
+        if (query.isNotEmpty) 'search': query,
+        if (query.isEmpty) 'order': 'popularity_total',
         'limit': 30,
         'audioformat': 'mp31',
         'audiodlformat': 'mp32',
@@ -57,7 +76,7 @@ class JamendoMusicService {
 
     if (data is! List) {
       throw FormatException(
-        'Jamendo returned an invalid track list: '
+        'LinkUp Audio returned an invalid track list: '
         '${payload?['headers']?['error_message'] ?? 'unknown response'}',
       );
     }
@@ -69,10 +88,40 @@ class JamendoMusicService {
         .toList(growable: false);
   }
 
+  Future<Uri> _resolveApiFileUri(JamendoTrack track, String action) async {
+    final token =
+        SupabaseAuth.maybeClient?.auth.currentSession?.accessToken ?? '';
+    final response = await Dio().get<ResponseBody>(
+      '${LinkUpApiService.baseUrl}/v1/music/jamendo/${track.id}/file',
+      queryParameters: {'action': action},
+      options: Options(
+        responseType: ResponseType.stream,
+        followRedirects: false,
+        validateStatus: (status) => status != null && status < 400,
+        headers: {'Authorization': 'Bearer $token'},
+      ),
+    );
+    await response.data?.stream.listen((_) {}).cancel();
+    final location = response.headers.value(HttpHeaders.locationHeader);
+    if (location == null) {
+      throw const FormatException('LinkUp Audio did not return an audio file.');
+    }
+    final uri = Uri.parse(location);
+    if (uri.scheme != 'https') {
+      throw const FormatException('LinkUp Audio returned an unsafe audio URL.');
+    }
+    return uri;
+  }
+
   /// Resolves Jamendo's track file endpoint to its CDN preview URL.
   Future<Uri> getPreviewStreamUri(JamendoTrack track) async {
     if (track.id.isEmpty) {
-      throw ArgumentError('Invalid Jamendo track ID.');
+      throw ArgumentError('Invalid LinkUp Audio track ID.');
+    }
+    final previewUrl = track.previewUrl?.trim() ?? '';
+    if (previewUrl.isNotEmpty) return Uri.parse(previewUrl);
+    if (LinkUpApiService.isConfigured) {
+      return _resolveApiFileUri(track, 'stream');
     }
 
     final response = await _dio.get<ResponseBody>(
@@ -101,7 +150,7 @@ class JamendoMusicService {
         await responseBody.stream.listen((_) {}).cancel();
       }
       throw FormatException(
-        'Jamendo did not return a preview stream URL '
+        'LinkUp Audio did not return a preview stream URL '
         '(HTTP ${response.statusCode ?? 'unknown'}).',
       );
     }
@@ -113,7 +162,7 @@ class JamendoMusicService {
     final streamUri = Uri.parse('https://api.jamendo.com').resolve(location);
     if (streamUri.scheme != 'https') {
       throw const FormatException(
-        'Jamendo returned an unsafe preview stream URL.',
+        'LinkUp Audio returned an unsafe preview stream URL.',
       );
     }
 
@@ -124,7 +173,7 @@ class JamendoMusicService {
   /// License status is not used as an app-side download filter.
   Future<File> downloadTrack(JamendoTrack track) async {
     if (track.id.isEmpty) {
-      throw ArgumentError('Invalid Jamendo track ID.');
+      throw ArgumentError('Invalid LinkUp Audio track ID.');
     }
     const unavailable = JamendoDownloadException(
       'This track is unavailable for download. Choose another track or use audio from your device.',
@@ -138,12 +187,25 @@ class JamendoMusicService {
         throw unavailable;
       }
       throw const JamendoDownloadException(
-        'The Jamendo download failed. Try again or use audio from your device.',
+        'The LinkUp Audio download failed. Try again or use audio from your device.',
       );
     }
   }
 
   Future<File> _downloadAudioFile(JamendoTrack track) async {
+    if (LinkUpApiService.isConfigured) {
+      final uri = await _resolveApiFileUri(track, 'download');
+      final directory = await getTemporaryDirectory();
+      final file = File(
+        '${directory.path}${Platform.pathSeparator}'
+        'jamendo_${track.id}_${DateTime.now().millisecondsSinceEpoch}.audio',
+      );
+      await Dio().download(uri.toString(), file.path);
+      if (!await file.exists() || await file.length() == 0) {
+        throw const FormatException('The downloaded LinkUp Audio track is empty.');
+      }
+      return file;
+    }
     final response = await _dio.get<ResponseBody>(
       '/tracks/file',
       queryParameters: {
@@ -169,14 +231,14 @@ class JamendoMusicService {
 
       if (location == null) {
         throw const FormatException(
-          'Jamendo did not provide a track download location.',
+          'LinkUp Audio did not provide a track download location.',
         );
       }
 
       final redirectedUri = response.realUri.resolve(location);
 
       if (redirectedUri.scheme != 'https') {
-        throw const FormatException('Jamendo returned an unsafe download URL.');
+        throw const FormatException('LinkUp Audio returned an unsafe download URL.');
       }
 
       final redirectedResponse = await _dio.getUri<ResponseBody>(
@@ -188,7 +250,7 @@ class JamendoMusicService {
     }
 
     if (body == null) {
-      throw const FormatException('Jamendo returned an empty audio stream.');
+      throw const FormatException('LinkUp Audio returned an empty audio stream.');
     }
 
     final directory = await getTemporaryDirectory();
@@ -210,7 +272,7 @@ class JamendoMusicService {
       await sink.close();
 
       if (await file.length() == 0) {
-        throw const FormatException('The downloaded Jamendo track is empty.');
+        throw const FormatException('The downloaded LinkUp Audio track is empty.');
       }
 
       return file;

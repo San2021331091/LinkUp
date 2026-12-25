@@ -3,8 +3,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' show FunctionException;
 import 'package:vibely/authentication/supabase_auth.dart';
+import 'package:vibely/services/linkup_api_service.dart';
 
 class LinkUpAIService {
   LinkUpAIService()
@@ -18,33 +18,28 @@ class LinkUpAIService {
 
   final Dio _dio;
 
-  bool get isChatConfigured => SupabaseAuth.maybeClient != null;
+  final LinkUpApiService _api = LinkUpApiService();
+
+  bool get isChatConfigured =>
+      SupabaseAuth.maybeClient != null && LinkUpApiService.isConfigured;
   bool get isSearchConfigured => isChatConfigured;
   bool get isVideoConfigured => isChatConfigured;
-  bool get isImageConfigured => SupabaseAuth.currentUserId.isNotEmpty;
+  bool get isImageConfigured =>
+      SupabaseAuth.currentUserId.isNotEmpty && LinkUpApiService.isConfigured;
 
-  Future<Map<String, dynamic>> _invoke(
-    String functionName,
+  Future<Map<String, dynamic>> _post(
+    String path,
     Map<String, dynamic> body,
   ) async {
-    final client = SupabaseAuth.maybeClient;
-    if (client == null) throw const LinkUpAIException('Sign in to use LinkUp AI.');
     try {
-      final response = await client.functions.invoke(functionName, body: body);
-      if (response.data is Map) {
-        return Map<String, dynamic>.from(response.data as Map);
-      }
-      throw const LinkUpAIException('LinkUp AI returned an unreadable response.');
-    } on FunctionException catch (error) {
-      throw LinkUpAIException(_functionError(error));
+      return await _api.post(path, body);
+    } on LinkUpApiException catch (error) {
+      throw LinkUpAIException(error.message);
     }
   }
 
   Future<String> chat(List<Map<String, String>> messages) async {
-    final result = await _invoke('linkup-ai', {
-      'action': 'chat',
-      'messages': messages,
-    });
+    final result = await _post('/v1/ai/chat', {'messages': messages});
     final reply = result['reply'];
     if (reply is! String || reply.trim().isEmpty) {
       throw const LinkUpAIException('LinkUp AI returned an empty response.');
@@ -59,10 +54,7 @@ class LinkUpAIService {
         'The web search query must be between 1 and 400 characters.',
       );
     }
-    final result = await _invoke('linkup-ai', {
-      'action': 'search',
-      'query': cleanedQuery,
-    });
+    final result = await _post('/v1/ai/search', {'query': cleanedQuery});
     final rawResults = result['results'];
     if (rawResults is! List) {
       throw const LinkUpAIException('Web search returned an unreadable response.');
@@ -126,7 +118,7 @@ class LinkUpAIService {
         'Describe the video in 5 to 2000 characters.',
       );
     }
-    final result = await _invoke('generate-linkup-video', {
+    final result = await _post('/v1/ai/video', {
       'action': 'create',
       'prompt': cleanedPrompt,
     });
@@ -134,7 +126,7 @@ class LinkUpAIService {
   }
 
   Future<MagicHourVideoProject> getVideoStatus(String projectId) async {
-    final result = await _invoke('generate-linkup-video', {
+    final result = await _post('/v1/ai/video', {
       'action': 'status',
       'project_id': projectId,
     });
@@ -144,7 +136,7 @@ class LinkUpAIService {
   Future<File> downloadGeneratedVideo(String url) async {
     final uri = Uri.tryParse(url);
     if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
-      throw const LinkUpAIException('Magic Hour returned an invalid video URL.');
+      throw const LinkUpAIException('LinkUp AI returned an invalid video URL.');
     }
     final file = File(
       '${Directory.systemTemp.path}${Platform.pathSeparator}'
@@ -160,8 +152,7 @@ class LinkUpAIService {
   }
 
   Future<GeneratedAIImage> generateImage(String prompt) async {
-    final client = SupabaseAuth.maybeClient;
-    if (client == null || !isImageConfigured) {
+    if (!isImageConfigured) {
       throw const LinkUpAIException('Sign in to generate an image.');
     }
     final cleanedPrompt = prompt.trim();
@@ -171,19 +162,36 @@ class LinkUpAIService {
       );
     }
 
-    try {
-      final response = await client.functions.invoke(
-        'generate-linkup-image',
-        body: {'prompt': cleanedPrompt},
+    return _imageFromApi('/v1/ai/image', {'prompt': cleanedPrompt});
+  }
+
+  /// Workers AI profile picture generator.
+  Future<GeneratedAIImage> generateProfileImage(
+    String description, {
+    String style = 'clean digital portrait',
+  }) async {
+    if (!isImageConfigured) {
+      throw const LinkUpAIException('Sign in to generate an image.');
+    }
+    final cleaned = description.trim();
+    if (cleaned.isEmpty || cleaned.length > 500) {
+      throw const LinkUpAIException(
+        'Describe your profile image in 1 to 500 characters.',
       );
-      final body = _decodeCloudflareResponse(response.data);
-      if (body is GeneratedAIImage) return body;
-      final result = body is Map && body['result'] is Map
-          ? body['result'] as Map
-          : body;
-      final imageBase64 = result is Map
-          ? (result['image'] ?? result['imageBase64'])
-          : null;
+    }
+    return _imageFromApi('/v1/ai/profile-image', {
+      'prompt': cleaned,
+      'style': style,
+    });
+  }
+
+  Future<GeneratedAIImage> _imageFromApi(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
+    try {
+      final result = await _post(path, body);
+      final imageBase64 = result['image'] ?? result['imageBase64'];
       if (imageBase64 is! String || imageBase64.isEmpty) {
         throw const LinkUpAIException('The image generator returned no image.');
       }
@@ -199,56 +207,11 @@ class LinkUpAIService {
         bytes: base64Decode(encodedImage),
         mimeType: dataUriMatch?.group(1) ?? 'image/jpeg',
       );
-    } on FunctionException catch (error) {
-      throw LinkUpAIException(_functionError(error, fallback: 'Image generation failed.'));
     } on FormatException {
       throw const LinkUpAIException('The generated image could not be read.');
     }
   }
 
-  dynamic _decodeCloudflareResponse(dynamic data) {
-    if (data is List<int>) {
-      final bytes = Uint8List.fromList(data);
-      if (_looksLikeJpeg(bytes)) {
-        return GeneratedAIImage(bytes: bytes, mimeType: 'image/jpeg');
-      }
-      if (_looksLikePng(bytes)) {
-        return GeneratedAIImage(bytes: bytes, mimeType: 'image/png');
-      }
-      return jsonDecode(utf8.decode(bytes));
-    }
-    return data;
-  }
-
-  String _functionError(FunctionException error, {String? fallback}) {
-    final details = error.details;
-    if (details is Map && details['error'] is String) {
-      return details['error'] as String;
-    }
-    if (details is String && details.trim().isNotEmpty) return details;
-    if (error.status == 401 || error.status == 403) {
-      return 'Sign in again to use LinkUp AI.';
-    }
-    if (error.status == 429) return 'Too many requests. Try again shortly.';
-    return fallback ?? 'LinkUp AI is unavailable right now. Please try again.';
-  }
-
-  bool _looksLikeJpeg(Uint8List bytes) =>
-      bytes.length >= 3 &&
-      bytes[0] == 0xff &&
-      bytes[1] == 0xd8 &&
-      bytes[2] == 0xff;
-
-  bool _looksLikePng(Uint8List bytes) =>
-      bytes.length >= 8 &&
-      bytes[0] == 0x89 &&
-      bytes[1] == 0x50 &&
-      bytes[2] == 0x4e &&
-      bytes[3] == 0x47 &&
-      bytes[4] == 0x0d &&
-      bytes[5] == 0x0a &&
-      bytes[6] == 0x1a &&
-      bytes[7] == 0x0a;
 }
 
 class TavilySearchResult {
@@ -290,6 +253,7 @@ class MagicHourVideoProject {
     this.videoUrl,
     this.error,
     this.creditsCharged,
+    this.silent = false,
   });
 
   final String id;
@@ -298,12 +262,16 @@ class MagicHourVideoProject {
   final String? error;
   final int? creditsCharged;
 
+  /// True when the free fallback made the video without audio, so
+  /// the chat can offer adding music in the editor.
+  final bool silent;
+
   factory MagicHourVideoProject.fromJson(Map<String, dynamic> json) {
     final id = json['id'];
     final status = json['status'];
     if (id is! String || id.trim().isEmpty ||
         status is! String || status.trim().isEmpty) {
-      throw const LinkUpAIException('Magic Hour returned an invalid project.');
+      throw const LinkUpAIException('LinkUp AI returned an invalid video project.');
     }
     return MagicHourVideoProject(
       id: id,
@@ -313,6 +281,7 @@ class MagicHourVideoProject {
       creditsCharged: json['credits_charged'] is int
           ? json['credits_charged'] as int
           : null,
+      silent: json['silent'] == true,
     );
   }
 }

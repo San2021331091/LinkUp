@@ -73,7 +73,7 @@ class _LiveStreamFeedTrayState extends State<LiveStreamFeedTray> {
       final rows = widget.followingOnly
           ? await client
                 .from('live_streams')
-                .select('id, title, creator_id, created_at, join_code')
+                .select('id, title, creator_id, created_at')
                 .eq('status', 'live')
                 .neq('creator_id', currentUserId)
                 .inFilter('creator_id', followedIds!)
@@ -81,7 +81,7 @@ class _LiveStreamFeedTrayState extends State<LiveStreamFeedTray> {
                 .limit(30)
           : await client
                 .from('live_streams')
-                .select('id, title, creator_id, created_at, join_code')
+                .select('id, title, creator_id, created_at')
                 .eq('status', 'live')
                 .neq('creator_id', currentUserId)
                 .order('created_at', ascending: false)
@@ -134,13 +134,30 @@ class _LiveStreamFeedTrayState extends State<LiveStreamFeedTray> {
     if (_loading || _streams.isEmpty) return const SizedBox.shrink();
 
     return Container(
-      height: 92,
+      height: 106,
       margin: const EdgeInsets.symmetric(horizontal: 12),
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 7),
+      padding: const EdgeInsets.fromLTRB(14, 9, 14, 9),
       decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.48),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            const Color(0xFFFF3E67).withValues(alpha: 0.88),
+            const Color(0xFF7F1D3A).withValues(alpha: 0.88),
+            const Color(0xFF081226).withValues(alpha: 0.92),
+          ],
+        ),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: const Color(0xFFFF647F).withValues(alpha: 0.55),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFFFF3E67).withValues(alpha: 0.28),
+            blurRadius: 18,
+            offset: const Offset(0, 6),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -160,9 +177,18 @@ class _LiveStreamFeedTrayState extends State<LiveStreamFeedTray> {
                 'LIVE NOW',
                 style: GoogleFonts.poppins(
                   color: Colors.white,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
                   letterSpacing: 0.8,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                'Tap to watch — no code needed',
+                style: GoogleFonts.poppins(
+                  color: Colors.white.withValues(alpha: 0.85),
+                  fontSize: 10,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
             ],
@@ -184,8 +210,8 @@ class _LiveStreamFeedTrayState extends State<LiveStreamFeedTray> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       SizedBox(
-                        width: 42,
-                        height: 42,
+                        width: 52,
+                        height: 52,
                         child: Stack(
                           children: [
                             Container(
@@ -244,7 +270,7 @@ class _LiveStreamFeedTrayState extends State<LiveStreamFeedTray> {
                       ),
                       const SizedBox(width: 7),
                       ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 112),
+                        constraints: const BoxConstraints(maxWidth: 150),
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -255,8 +281,8 @@ class _LiveStreamFeedTrayState extends State<LiveStreamFeedTray> {
                               overflow: TextOverflow.ellipsis,
                               style: GoogleFonts.poppins(
                                 color: Colors.white,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
                               ),
                             ),
                             Text(
@@ -264,8 +290,38 @@ class _LiveStreamFeedTrayState extends State<LiveStreamFeedTray> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: GoogleFonts.poppins(
-                                color: Colors.white70,
-                                fontSize: 9,
+                                color: Colors.white.withValues(alpha: 0.85),
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(99),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.play_arrow_rounded,
+                              color: Color(0xFFFF3E67),
+                              size: 16,
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              'Watch',
+                              style: GoogleFonts.poppins(
+                                color: const Color(0xFF9F1239),
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
                               ),
                             ),
                           ],

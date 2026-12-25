@@ -13,7 +13,10 @@ class Video {
 
   /// Prefer the dedicated field, then recover credits from older posts.
   String? get feedAudioTrackName {
-    final savedName = audioTrackName?.trim();
+    final savedName = audioTrackName
+        ?.replaceAll(RegExp(r'https?://\S+'), '')
+        .replaceAll(RegExp(r'\s*[•\-]\s*$'), '')
+        .trim();
     if (savedName != null && savedName.isNotEmpty) return savedName;
 
     final description = descriptionTags ?? '';
@@ -23,10 +26,28 @@ class Video {
     ).firstMatch(description)?.group(1)?.trim();
     if (legacyCredit == null || legacyCredit.isEmpty) return null;
 
-    final jamendoMarker = legacyCredit.indexOf(' (Jamendo,');
-    return jamendoMarker > 0
-        ? legacyCredit.substring(0, jamendoMarker).trim()
-        : legacyCredit;
+    var name = legacyCredit;
+    for (final marker in [' (Jamendo,', ' (JioSaavn', ' • http', ' - http']) {
+      final at = name.indexOf(marker);
+      if (at > 0) name = name.substring(0, at);
+    }
+    name = name.replaceAll(RegExp(r'https?://\S+'), '').trim();
+    return name.isEmpty ? null : name;
+  }
+
+  /// Description without the legacy "Music: ... URL" credit line.
+  /// The audio name belongs in the black audio pill on the video
+  /// (Facebook Reels style), never as a raw URL in the caption.
+  String get cleanDescription {
+    final lines = (descriptionTags ?? '').split('\n');
+    final kept = lines.where((line) {
+      final trimmed = line.trim();
+      if (RegExp(r'^Music:', caseSensitive: false).hasMatch(trimmed)) {
+        return false;
+      }
+      return true;
+    });
+    return kept.join('\n').trim();
   }
 
   Video({
