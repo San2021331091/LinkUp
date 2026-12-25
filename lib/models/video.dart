@@ -9,6 +9,10 @@ class Video {
   final int? likesCount;
   final int? commentsCount;
   final int? viewsCount;
+  final int? sharesCount;
+  final int? skipCount;
+  final int? completeCount;
+  final double? avgWatchSeconds;
   final DateTime? createdAt;
 
   /// Prefer the dedicated field, then recover credits from older posts.
@@ -61,6 +65,10 @@ class Video {
     this.likesCount,
     this.commentsCount,
     this.viewsCount,
+    this.sharesCount,
+    this.skipCount,
+    this.completeCount,
+    this.avgWatchSeconds,
     this.createdAt,
   });
 
@@ -77,6 +85,13 @@ class Video {
       likesCount: json['likes_count'] ?? 0,
       commentsCount: json['comments_count'] ?? 0,
       viewsCount: json['views_count'] ?? 0,
+      sharesCount: json['shares_count'] ?? 0,
+      skipCount: json['skip_count'] ?? 0,
+      completeCount: json['complete_count'] ?? 0,
+      avgWatchSeconds: ((json['watch_samples'] ?? 0) as num) > 0
+          ? ((json['total_watch_seconds'] ?? 0) as num).toDouble() /
+                ((json['watch_samples'] ?? 1) as num).toDouble()
+          : 0,
       createdAt: json['created_at'] != null
           ? DateTime.parse(json['created_at'])
           : null,
@@ -95,6 +110,7 @@ class Video {
       "likes_count": likesCount,
       "comments_count": commentsCount,
       "views_count": viewsCount,
+      "shares_count": sharesCount,
       "created_at": createdAt?.toIso8601String(),
     };
   }
@@ -110,6 +126,7 @@ class Video {
     int? likesCount,
     int? commentsCount,
     int? viewsCount,
+    int? sharesCount,
     DateTime? createdAt,
   }) {
     return Video(
@@ -123,6 +140,10 @@ class Video {
       likesCount: likesCount ?? this.likesCount,
       commentsCount: commentsCount ?? this.commentsCount,
       viewsCount: viewsCount ?? this.viewsCount,
+      sharesCount: sharesCount ?? this.sharesCount,
+      skipCount: this.skipCount,
+      completeCount: this.completeCount,
+      avgWatchSeconds: this.avgWatchSeconds,
       createdAt: createdAt ?? this.createdAt,
     );
   }

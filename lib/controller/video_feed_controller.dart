@@ -528,9 +528,54 @@ class VideoFeedController extends GetxController {
         ? 'complete'
         : 'view';
     _logInteraction(videoId, action, watchSeconds: watchSeconds);
+    // Aggregate skip/complete/watch-time on the video row for ranking.
+    final client = _client;
+    if (client != null) {
+      unawaited(() async {
+        try {
+          await client.rpc(
+            'record_video_watch',
+            params: {
+              'p_video_id': videoId,
+              'p_watch_seconds': watchSeconds,
+              'p_action': action,
+            },
+          );
+        } catch (_) {}
+      }());
+    }
   }
 
-  void logShare(String videoId) => _logInteraction(videoId, 'share');
+  void logShare(String videoId) {
+    _logInteraction(videoId, 'share');
+    unawaited(_recordShare(videoId));
+  }
+
+  /// Share count + who shared (best-effort until SQL is run).
+  Future<void> _recordShare(String videoId) async {
+    final current =
+        findVideoById(videoId, isFollowingFeed: false) ??
+        findVideoById(videoId, isFollowingFeed: true);
+    final newShares = (current?.sharesCount ?? 0) + 1;
+    _updateVideoInBothFeeds(
+      videoId,
+      (v) => v.copyWith(sharesCount: newShares),
+    );
+    final client = _client;
+    if (client == null) return;
+    try {
+      await client
+          .from('videos')
+          .update({'shares_count': newShares})
+          .eq('id', videoId);
+      if (_currentUserId.isNotEmpty) {
+        await client.from('video_shares').insert({
+          'video_id': videoId,
+          'user_id': _currentUserId,
+        });
+      }
+    } catch (_) {}
+  }
 
   void logComment(String videoId) => _logInteraction(videoId, 'comment');
 
@@ -592,6 +637,22 @@ class VideoFeedController extends GetxController {
           .from('videos')
           .update({"likes_count": newLikes})
           .eq("id", videoId);
+
+      // Who liked it (best-effort until video_likes_views.sql is run).
+      try {
+        if (wasLiked) {
+          await client
+              .from('video_likes')
+              .delete()
+              .eq('video_id', videoId)
+              .eq('user_id', _currentUserId);
+        } else if (_currentUserId.isNotEmpty) {
+          await client.from('video_likes').upsert({
+            'video_id': videoId,
+            'user_id': _currentUserId,
+          }, onConflict: 'video_id,user_id');
+        }
+      } catch (_) {}
 
       // Inbox: tell the creator about the like (or undo it).
       if (wasLiked) {
@@ -719,6 +780,17 @@ class VideoFeedController extends GetxController {
           .from('videos')
           .update({'views_count': newViews})
           .eq('id', videoId);
+
+      // Who viewed it (best-effort until video_likes_views.sql is run).
+      if (_currentUserId.isNotEmpty) {
+        try {
+          await client.from('video_views').upsert({
+            'video_id': videoId,
+            'user_id': _currentUserId,
+            'last_viewed_at': DateTime.now().toUtc().toIso8601String(),
+          }, onConflict: 'video_id,user_id');
+        } catch (_) {}
+      }
     } catch (e) {
       debugPrint("View update error: $e");
     }
@@ -827,7 +899,12 @@ class VideoFeedController extends GetxController {
 // ============================================================
 
 extension VideoCopyWith on Video {
-  Video copyWith({int? likesCount, int? commentsCount, int? viewsCount}) {
+  Video copyWith({
+    int? likesCount,
+    int? commentsCount,
+    int? viewsCount,
+    int? sharesCount,
+  }) {
     return Video(
       id: id,
       artistSongName: artistSongName,
@@ -839,6 +916,10 @@ extension VideoCopyWith on Video {
       likesCount: likesCount ?? this.likesCount,
       commentsCount: commentsCount ?? this.commentsCount,
       viewsCount: viewsCount ?? this.viewsCount,
+      sharesCount: sharesCount ?? this.sharesCount,
+      skipCount: skipCount,
+      completeCount: completeCount,
+      avgWatchSeconds: avgWatchSeconds,
       createdAt: createdAt,
     );
   }

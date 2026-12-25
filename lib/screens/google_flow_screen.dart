@@ -11,15 +11,71 @@ import 'package:vibely/screens/upload_form.dart';
 import 'package:vibely/services/device_video_picker.dart';
 import 'package:vibely/services/video_download_service.dart';
 
+/// External AI video site opened inside LinkUp (Google Flow,
+/// Infinall AI, idea.ai, Raphael AI): generate there, download,
+/// the video saves to LinkUp Downloads and opens in upload form.
 class GoogleFlowScreen extends StatefulWidget {
-  const GoogleFlowScreen({super.key});
+  const GoogleFlowScreen({
+    super.key,
+    this.name = 'Google Flow',
+    this.url = 'https://flow.google.com/',
+    this.hosts = const ['flow.google.com', 'labs.google'],
+  });
+
+  final String name;
+  final String url;
+  final List<String> hosts;
+
+  static const infinall = GoogleFlowScreen(
+    name: 'Infinall AI',
+    url: 'https://infinall.ai/',
+    hosts: ['infinall.ai'],
+  );
+  static const idea = GoogleFlowScreen(
+    name: 'idea.ai',
+    url: 'https://www.idea.ai/ai-video-generator',
+    hosts: ['idea.ai'],
+  );
+  static const raphael = GoogleFlowScreen(
+    name: 'Raphael AI',
+    url: 'https://raphael.app/ai-video-generator',
+    hosts: ['raphael.app'],
+  );
+  // Daily-reset free credits (checked 2026-12-26).
+  static const dreamina = GoogleFlowScreen(
+    name: 'Dreamina',
+    url: 'https://dreamina.capcut.com/tools/ai-video-generator',
+    hosts: ['capcut.com'],
+  );
+  static const leonardo = GoogleFlowScreen(
+    name: 'Leonardo AI',
+    url: 'https://leonardo.ai/',
+    hosts: ['leonardo.ai'],
+  );
+  static const pixverse = GoogleFlowScreen(
+    name: 'PixVerse',
+    url: 'https://app.pixverse.ai/',
+    hosts: ['pixverse.ai'],
+  );
+  static const vidu = GoogleFlowScreen(
+    name: 'Vidu',
+    url: 'https://www.vidu.com/',
+    hosts: ['vidu.com'],
+  );
+  static const krea = GoogleFlowScreen(
+    name: 'Krea',
+    url: 'https://www.krea.ai/',
+    hosts: ['krea.ai'],
+  );
 
   @override
   State<GoogleFlowScreen> createState() => _GoogleFlowScreenState();
 }
 
 class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
-  static final Uri _flowUri = Uri.parse('https://flow.google.com/');
+  Uri get _flowUri => Uri.parse(widget.url);
+  String get _name => widget.name;
+  String get _defaultFileName => '$_name video.mp4';
   static const _maxFlowBytes = 250 * 1024 * 1024;
   final String _bridgeKey = base64UrlEncode(
     List<int>.generate(16, (_) => _random.nextInt(256)),
@@ -33,11 +89,13 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
   String _blobName = 'flow-video.mp4';
   bool _importingVideo = false;
 
-  bool _isFlow(Uri? uri) =>
-      uri?.scheme == 'https' &&
-      (uri?.host == 'flow.google.com' ||
-          (uri?.host == 'labs.google' &&
-              (uri?.path.contains('/flow') ?? false)));
+  bool _isFlow(Uri? uri) {
+    if (uri?.scheme != 'https') return false;
+    final host = uri?.host ?? '';
+    return widget.hosts.any(
+      (allowed) => host == allowed || host.endsWith('.$allowed'),
+    );
+  }
 
   Future<void> _handleDownloadStart(DownloadStartRequest request) async {
     if (!_isFlow(await _webViewController?.getUrl()) ||
@@ -86,7 +144,7 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
     } catch (_) {
       if (mounted) {
         _showError(
-          'Download failed. Use Flow’s More menu to download the video, then import it with the folder button.',
+          'Download failed. Try the site download button again.',
         );
       }
     } finally {
@@ -110,9 +168,9 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
 
       final uri = Uri.tryParse(source);
       if (uri == null) {
-        _showError('Could not read the current Flow video.');
+        _showError('Could not read the current video.'); 
       } else if (uri.scheme == 'blob') {
-        const downloadName = 'Google Flow video.mp4';
+        final downloadName = _defaultFileName;
         await controller.evaluateJavascript(
           source:
               'window.linkupSaveFlowBlob?.(${jsonEncode(source)}, ${jsonEncode(downloadName)});',
@@ -121,12 +179,12 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
         await _downloadFlowUrl(uri, _nameFromUri(uri));
       } else {
         _showError(
-          'Flow is using a protected preview. Use its More menu, choose Download, then import the saved video.',
+          'This preview is protected. Use the site download button, then import the saved video.',
         );
       }
     } catch (_) {
       if (mounted) {
-        _showError('Could not import the current Flow video.');
+        _showError('Could not import the current video.'); 
       }
     }
   }
@@ -182,7 +240,7 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
           final saved = await VideoDownloadService.instance.saveLocalFile(
             file,
             title: _blobName,
-            sourceUrl: 'Google Flow export',
+            sourceUrl: '$_name export',
           );
           await _cleanBlob();
           if (mounted) {
@@ -198,7 +256,7 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
       if (mounted) {
         setState(() => _importingVideo = false);
         _showError(
-          'Could not import this Flow video. Use Flow’s More menu to download an MP4, then import it with the folder button.',
+          'Could not import this video. Try downloading the MP4 again.',
         );
       }
     }
@@ -242,7 +300,7 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
       r'\.(mp4|m4v|mov|webm)$',
       caseSensitive: false,
     ).hasMatch(lastSegment);
-    return hasVideoExtension ? lastSegment : 'Google Flow video.mp4';
+    return hasVideoExtension ? lastSegment : _defaultFileName;
   }
 
   String _safeFileName(String value) =>
@@ -250,8 +308,10 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
 
   static const _flowDownloadScript = r'''(() => {
     if (window !== window.top) return;
-    const isFlowPage = location.hostname === 'flow.google.com' ||
-      (location.hostname === 'labs.google' && location.pathname.includes('/flow'));
+    const hosts = __LINKUP_HOSTS__;
+    const defaultName = __LINKUP_DEFAULT_NAME__;
+    const isFlowPage = hosts.some(h =>
+      location.hostname === h || location.hostname.endsWith('.' + h));
     const bridgeKey = __LINKUP_BRIDGE_KEY__;
     const bridge = (payload) => window.flutter_inappwebview.callHandler('linkupFlowDownload', {
       ...payload, key: bridgeKey
@@ -301,7 +361,7 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
     };
     window.open = function (url, ...args) {
       if (typeof url === 'string' && url.startsWith('blob:')) {
-        window.linkupSaveFlowBlob(url, 'Google Flow video.mp4');
+        window.linkupSaveFlowBlob(url, defaultName);
         return null;
       }
       if (typeof url === 'string' && url.length > 0) {
@@ -311,7 +371,7 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
     };
     const intercept = (anchor) => {
       if (!isFlowPage || !anchor?.href?.startsWith('blob:')) return false;
-      window.linkupSaveFlowBlob(anchor.href, anchor.download || 'Google Flow video.mp4');
+      window.linkupSaveFlowBlob(anchor.href, anchor.download || defaultName);
       return true;
     };
     const click = HTMLAnchorElement.prototype.click;
@@ -331,7 +391,7 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
 
   void _showError(String message) {
     Get.snackbar(
-      'Google Flow',
+      _name,
       message,
       snackPosition: SnackPosition.BOTTOM,
       backgroundColor: const Color(0xFF172443),
@@ -346,19 +406,7 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
       backgroundColor: const Color(0xFF081226),
       appBar: AppBar(
         backgroundColor: const Color(0xFF081226),
-        title: const Text('Google Flow'),
-        actions: [
-          IconButton(
-            tooltip: 'Use the current Flow video',
-            onPressed: _importingVideo ? null : _downloadCurrentFlowVideo,
-            icon: const Icon(Icons.download_for_offline_outlined),
-          ),
-          IconButton(
-            tooltip: 'Import a downloaded video',
-            onPressed: _importingVideo ? null : _pickDownloadedVideo,
-            icon: const Icon(Icons.folder_open_rounded),
-          ),
-        ],
+        title: Text(_name, maxLines: 1, overflow: TextOverflow.ellipsis),
       ),
       body: Stack(
         children: [
@@ -374,10 +422,19 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
             ),
             initialUserScripts: UnmodifiableListView([
               UserScript(
-                source: _flowDownloadScript.replaceFirst(
-                  '__LINKUP_BRIDGE_KEY__',
-                  jsonEncode(_bridgeKey),
-                ),
+                source: _flowDownloadScript
+                    .replaceFirst(
+                      '__LINKUP_BRIDGE_KEY__',
+                      jsonEncode(_bridgeKey),
+                    )
+                    .replaceFirst(
+                      '__LINKUP_HOSTS__',
+                      jsonEncode(widget.hosts),
+                    )
+                    .replaceFirst(
+                      '__LINKUP_DEFAULT_NAME__',
+                      jsonEncode(_defaultFileName),
+                    ),
                 injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
                 forMainFrameOnly: true,
               ),

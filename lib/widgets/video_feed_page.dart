@@ -17,6 +17,7 @@ import 'package:vibely/services/notification_inbox_service.dart';
 import 'package:vibely/services/linkup_deep_link_service.dart';
 import 'package:vibely/services/video_download_service.dart';
 import 'package:vibely/widgets/comment_sheet.dart';
+import 'package:vibely/widgets/engagement_sheet.dart';
 import 'package:vibely/widgets/follow_button.dart';
 import 'package:vibely/widgets/linkup_ai_widget.dart';
 import 'package:vibely/widgets/live_stream_feed_tray.dart';
@@ -59,8 +60,7 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
     _watchVideoId = null;
     _watchStartedAt = null;
     if (videoId == null || startedAt == null) return;
-    final seconds =
-        DateTime.now().difference(startedAt).inMilliseconds / 1000;
+    final seconds = DateTime.now().difference(startedAt).inMilliseconds / 1000;
     controller.logWatch(videoId, seconds);
   }
 
@@ -140,9 +140,7 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
     controller.pauseFeedPlayback();
     try {
       await Get.to(
-        () => NotificationsScreen(
-          onOpenVideoInForYou: widget.onSwitchToForYou,
-        ),
+        () => NotificationsScreen(onOpenVideoInForYou: widget.onSwitchToForYou),
       );
     } finally {
       unawaited(NotificationInboxService.refreshUnread());
@@ -235,8 +233,18 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
     if (createdAt == null) return '';
     final local = createdAt.toLocal();
     const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
     final date = '${local.day} ${months[local.month - 1]} ${local.year}';
     final age = DateTime.now().difference(local);
@@ -823,6 +831,9 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
             onTap: videoId.isEmpty
                 ? null
                 : () => controller.toggleLike(videoId),
+            onLabelTap: videoId.isEmpty
+                ? null
+                : () => showEngagementSheet(context, videoId: videoId),
           );
         }),
 
@@ -864,20 +875,42 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
             icon: Icons.visibility_rounded,
             iconColor: Colors.white,
             label: _formatCount(count),
-            onTap: null,
+            onTap: videoId.isEmpty
+                ? null
+                : () => showEngagementSheet(
+                    context,
+                    videoId: videoId,
+                    initialTab: 1,
+                  ),
           );
         }),
 
         SizedBox(height: gap),
 
-        // Share button
-        _RailActionButton(
-          icon: Icons.reply_rounded,
-          flipHorizontally: true,
-          iconColor: Colors.white,
-          label: "Share",
-          onTap: () => _shareVideo(video),
-        ),
+        // Share button + count (tap count: who shared)
+        Obx(() {
+          final liveVideo =
+              controller.findVideoById(
+                videoId,
+                isFollowingFeed: _isFollowing,
+              ) ??
+              video;
+          final count = liveVideo.sharesCount ?? 0;
+          return _RailActionButton(
+            icon: Icons.reply_rounded,
+            flipHorizontally: true,
+            iconColor: Colors.white,
+            label: count > 0 ? _formatCount(count) : 'Share',
+            onTap: () => _shareVideo(liveVideo),
+            onLabelTap: videoId.isEmpty
+                ? null
+                : () => showEngagementSheet(
+                    context,
+                    videoId: videoId,
+                    initialTab: 2,
+                  ),
+          );
+        }),
         SizedBox(height: gap),
         _RailActionButton(
           icon: Icons.download_for_offline_outlined,
@@ -1338,19 +1371,21 @@ class _GlassIconButton extends StatelessWidget {
                 child: Container(
                   width: 38,
                   height: 38,
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.42),
-                shape: BoxShape.circle,
-                border: Border.all(color: Colors.white.withValues(alpha: 0.15)),
-              ),
-              child: isSpinning
-                  ? const Padding(
-                      padding: EdgeInsets.all(10),
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.42),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.15),
+                    ),
+                  ),
+                  child: isSpinning
+                      ? const Padding(
+                          padding: EdgeInsets.all(10),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
                       : Icon(
                           icon,
                           color: onTap == null ? Colors.white30 : Colors.white,
@@ -1395,6 +1430,7 @@ class _RailActionButton extends StatefulWidget {
   final Color iconColor;
   final String label;
   final VoidCallback? onTap;
+  final VoidCallback? onLabelTap;
   final bool isHighlighted;
   final bool flipHorizontally;
 
@@ -1403,6 +1439,7 @@ class _RailActionButton extends StatefulWidget {
     required this.iconColor,
     required this.label,
     required this.onTap,
+    this.onLabelTap,
     this.isHighlighted = false,
     this.flipHorizontally = false,
   });
@@ -1493,13 +1530,20 @@ class _RailActionButtonState extends State<_RailActionButton>
             ),
           ),
           const SizedBox(height: 4),
-          Text(
-            widget.label,
-            style: GoogleFonts.poppins(
-              color: Colors.white,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              shadows: const [Shadow(color: Colors.black54, blurRadius: 6)],
+          GestureDetector(
+            onTap: widget.onLabelTap,
+            behavior: HitTestBehavior.opaque,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              child: Text(
+                widget.label,
+                style: GoogleFonts.poppins(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  shadows: const [Shadow(color: Colors.black54, blurRadius: 6)],
+                ),
+              ),
             ),
           ),
         ],

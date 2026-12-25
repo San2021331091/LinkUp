@@ -14,6 +14,7 @@ import 'package:vibely/screens/profile_screen.dart';
 import 'package:vibely/services/recommendation_service.dart';
 import 'package:vibely/services/recommendation_weights_service.dart';
 import 'package:vibely/widgets/profile_icon.dart';
+import 'package:vibely/widgets/unity_banner_widget.dart';
 
 /// Explore (TikTok-style Discover): search creators, browse trending
 /// videos and hashtags, and jump into live streams. Tapping any video
@@ -158,6 +159,7 @@ class _SearchScreenState extends State<SearchScreen> {
               ),
             ),
             Expanded(child: _body()),
+            const UnityBannerWidget(),
           ],
         ),
       ),

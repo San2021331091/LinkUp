@@ -11,6 +11,10 @@ const initialWeights = {
   creator_affinity: 1.0,
   hashtag_affinity: 0.8,
   seen_penalty: -1.5,
+  share_rate: 1.5,
+  skip_rate: -1.2,
+  watch_quality: 1.0,
+  engagement_volume: 0.5,
 } as const;
 
 type WeightName = keyof typeof initialWeights;

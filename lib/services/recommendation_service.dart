@@ -34,7 +34,12 @@ class RecommendationWeights {
   final double creatorAffinity;
   final double hashtagAffinity;
   final double seenPenalty;
+  final double shareRate;
+  final double skipRate;
+  final double watchQuality;
+  final double engagementVolume;
   final double bias;
+
 
   const RecommendationWeights({
     this.freshness = 3.0,
@@ -46,6 +51,10 @@ class RecommendationWeights {
     this.creatorAffinity = 1.0,
     this.hashtagAffinity = 0.8,
     this.seenPenalty = -1.5,
+    this.shareRate = 1.5,
+    this.skipRate = -1.2,
+    this.watchQuality = 1.0,
+    this.engagementVolume = 0.5,
     this.bias = 0.0,
   });
 
@@ -76,6 +85,10 @@ class RecommendationWeights {
       creatorAffinity: read('creator_affinity', d.creatorAffinity),
       hashtagAffinity: read('hashtag_affinity', d.hashtagAffinity),
       seenPenalty: read('seen_penalty', d.seenPenalty),
+      shareRate: read('share_rate', d.shareRate),
+      skipRate: read('skip_rate', d.skipRate),
+      watchQuality: read('watch_quality', d.watchQuality),
+      engagementVolume: read('engagement_volume', d.engagementVolume), 
       bias: rawBias is num && rawBias.isFinite
           ? rawBias.toDouble().clamp(-10.0, 10.0)
           : d.bias,
@@ -113,6 +126,9 @@ class RecommendationService {
     final views = math.max(0, video.viewsCount ?? 0);
     final likes = math.max(0, video.likesCount ?? 0);
     final comments = math.max(0, video.commentsCount ?? 0);
+    final shares = math.max(0, video.sharesCount ?? 0);
+    final skips = math.max(0, video.skipCount ?? 0);
+    final avgWatch = math.max(0.0, video.avgWatchSeconds ?? 0); 
     // Smoothed rates so a video with 1 view and 1 like does not beat
     // a video with 10k views and 2k likes.
     final engagementRate = likes / (views + 20.0);
@@ -138,6 +154,17 @@ class RecommendationService {
           ? 0.0
           : math.min(1.0, tagLikes / (tags.length * 2.0)),
       'seen_penalty': seenVideoIds.contains(video.id) ? 1.0 : 0.0,
+      // Shares per view: strongest viral signal.
+      'share_rate': math.min(1.0, shares / (views + 20.0) * 10),
+      // Fraction who skipped fast: negative signal (weight < 0).
+      'skip_rate': math.min(1.0, skips / (views + 20.0)),
+      // Average watch seconds, capped at 30s = full quality.
+      'watch_quality': math.min(1.0, avgWatch / 30.0),
+      // Total likes+comments+shares, log-scaled.
+      'engagement_volume': math.min(
+        1.0,
+        math.log(likes + comments + shares + 1) / math.log(10000),
+      ),
     };
   }
 
@@ -166,7 +193,11 @@ class RecommendationService {
         weights.following * f['following']! +
         weights.creatorAffinity * f['creator_affinity']! +
         weights.hashtagAffinity * f['hashtag_affinity']! +
-        weights.seenPenalty * f['seen_penalty']!;
+        weights.seenPenalty * f['seen_penalty']! +
+        weights.shareRate * f['share_rate']! +
+        weights.skipRate * f['skip_rate']! +
+        weights.watchQuality * f['watch_quality']! +
+        weights.engagementVolume * f['engagement_volume']!;
   }
 
   /// Returns a new list, best recommendation first. Ties break toward

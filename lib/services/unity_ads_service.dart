@@ -11,9 +11,12 @@ class UnityAdsService with WidgetsBindingObserver {
   static final UnityAdsService instance = UnityAdsService._();
 
   static const _adInterval = Duration(minutes: 5);
+  static const _rewardedInterval = Duration(minutes: 10);
   static const _retryInterval = Duration(seconds: 30);
 
   Timer? _scheduleTimer;
+  Timer? _rewardedTimer;
+  DateTime? _nextRewardedAt;
   Timer? _initializationRetryTimer;
   DateTime? _nextAdAt;
   bool _initializationStarted = false;
@@ -22,6 +25,11 @@ class UnityAdsService with WidgetsBindingObserver {
   bool _isAdLoading = false;
   bool _isAdLoaded = false;
   bool _isAdShowing = false;
+  bool _rewardedLoading = false;
+  bool _rewardedLoaded = false;
+
+  bool get isInitialized => _isInitialized;
+  bool get rewardedReady => _rewardedLoaded;
 
   Future<void> initialize() async {
     if (defaultTargetPlatform != TargetPlatform.android ||
@@ -70,6 +78,9 @@ class UnityAdsService with WidgetsBindingObserver {
     _isInitialized = true;
     _nextAdAt = DateTime.now().add(_adInterval);
     _loadInterstitial();
+    loadRewarded();
+    _nextRewardedAt = DateTime.now().add(_rewardedInterval);
+    _scheduleRewardedCheck();
     _scheduleNextCheck();
     debugPrint('Unity Ads initialized.');
   }
@@ -192,13 +203,119 @@ class UnityAdsService with WidgetsBindingObserver {
     _scheduleNextCheck();
   }
 
+  bool get _rewardedDue =>
+      _nextRewardedAt != null && !DateTime.now().isBefore(_nextRewardedAt!);
+
+  void _scheduleRewardedCheck([Duration? delay]) {
+    _rewardedTimer?.cancel();
+    if (!_isInitialized || !_isForeground) return;
+    final remaining =
+        delay ??
+        (_nextRewardedAt?.difference(DateTime.now()) ?? _rewardedInterval);
+    _rewardedTimer = Timer(
+      remaining.isNegative ? Duration.zero : remaining,
+      _checkRewardedDue,
+    );
+  }
+
+  void _checkRewardedDue() {
+    if (!_isInitialized || !_isForeground) return;
+    if (!_rewardedDue) {
+      _scheduleRewardedCheck();
+      return;
+    }
+    if (_isAdShowing) {
+      _scheduleRewardedCheck(_retryInterval);
+      return;
+    }
+    if (_rewardedLoaded) {
+      _nextRewardedAt = DateTime.now().add(_rewardedInterval);
+      showRewarded().then((_) => _scheduleRewardedCheck());
+    } else {
+      loadRewarded();
+      _scheduleRewardedCheck(_retryInterval);
+    }
+  }
+
+  void loadRewarded() {
+    final placementId = UnityAdsConfig.androidRewardedPlacementId;
+    if (!_isInitialized ||
+        placementId.isEmpty ||
+        _rewardedLoading ||
+        _rewardedLoaded) {
+      return;
+    }
+    _rewardedLoading = true;
+    UnityAds.load(
+      placementId: placementId,
+      onComplete: (placementId) {
+        _rewardedLoading = false;
+        _rewardedLoaded = true;
+        debugPrint('Unity rewarded loaded: $placementId');
+      },
+      onFailed: (placementId, error, message) {
+        _rewardedLoading = false;
+        debugPrint(
+          'Unity rewarded load failed for $placementId: $error: $message',
+        );
+      },
+    ).catchError((Object error) {
+      _rewardedLoading = false;
+      debugPrint('Unity rewarded load error: $error');
+    });
+  }
+
+  /// Shows the Unity rewarded ad. [onReward] runs only when the
+  /// user finishes the ad; skipping gives no reward.
+  Future<bool> showRewarded({void Function()? onReward}) async {
+    final placementId = UnityAdsConfig.androidRewardedPlacementId;
+    if (!_isInitialized || placementId.isEmpty || !_rewardedLoaded) {
+      loadRewarded();
+      return false;
+    }
+    _rewardedLoaded = false;
+    var rewarded = false;
+    try {
+      await UnityAds.showVideoAd(
+        placementId: placementId,
+        onStart: (placementId) =>
+            debugPrint('Unity rewarded started: $placementId'),
+        onClick: (placementId) =>
+            debugPrint('Unity rewarded clicked: $placementId'),
+        onComplete: (placementId) {
+          rewarded = true;
+          debugPrint('Unity rewarded completed: $placementId');
+          onReward?.call();
+          loadRewarded();
+        },
+        onSkipped: (placementId) {
+          debugPrint('Unity rewarded skipped: $placementId');
+          loadRewarded();
+        },
+        onFailed: (placementId, error, message) {
+          debugPrint(
+            'Unity rewarded show failed for $placementId: $error: $message',
+          );
+          loadRewarded();
+        },
+      );
+    } catch (error) {
+      debugPrint('Unity rewarded show error: $error');
+      loadRewarded();
+    }
+    return rewarded;
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _isForeground = state == AppLifecycleState.resumed;
     if (!_isForeground) {
       _scheduleTimer?.cancel();
+      _rewardedTimer?.cancel();
       return;
     }
     _checkIfDue();
+    _checkRewardedDue();
+    _scheduleNextCheck();
   }
 }

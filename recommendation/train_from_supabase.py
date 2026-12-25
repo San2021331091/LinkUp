@@ -46,8 +46,12 @@ FEATURES = [
     "creator_affinity",
     "hashtag_affinity",
     "seen_penalty",
+    "share_rate",
+    "skip_rate",
+    "watch_quality",
+    "engagement_volume",
 ]
-INITIAL_WEIGHTS = [3.0, 0.8, 2.0, 1.2, 0.6, 0.7, 1.0, 0.8, -1.5]
+INITIAL_WEIGHTS = [3.0, 0.8, 2.0, 1.2, 0.6, 0.7, 1.0, 0.8, -1.5, 1.5, -1.2, 1.0, 0.5]
 MIN_ROWS = 200
 PAGE_SIZE = 1000
 
@@ -209,6 +213,11 @@ def build_rows(
     liked_creators: dict[str, Counter[str]] = defaultdict(Counter)
     liked_tags: dict[str, Counter[str]] = defaultdict(Counter)
     seen_pairs: set[tuple[str, str]] = set()
+    # Per-video aggregates from events BEFORE the current row only,
+    # so share/skip/watch features never leak the future.
+    video_stats: dict[str, dict[str, float]] = defaultdict(
+        lambda: {"shares": 0, "skips": 0, "watch_sum": 0.0, "samples": 0}
+    )
     rows: list[tuple[list[float], float]] = []
 
     for row in ordered:
@@ -227,6 +236,13 @@ def build_rows(
             views = safe_int(video.get("views_count"))
             likes = safe_int(video.get("likes_count"))
             comments = safe_int(video.get("comments_count"))
+            stats = video_stats[video_id]
+            shares = stats["shares"]
+            avg_watch = (
+                stats["watch_sum"] / stats["samples"]
+                if stats["samples"] > 0
+                else 0.0
+            )
             tags = hashtags(video.get("description_tags"))
             tag_likes = sum(liked_tags[user][tag] for tag in tags)
             features = [
@@ -239,9 +255,27 @@ def build_rows(
                 min(1.0, liked_creators[user][creator] / 3.0),
                 0.0 if not tags else min(1.0, tag_likes / (len(tags) * 2.0)),
                 1.0 if (user, video_id) in seen_pairs else 0.0,
+                min(1.0, shares / (views + 20.0) * 10),
+                min(1.0, stats["skips"] / (views + 20.0)),
+                min(1.0, avg_watch / 30.0),
+                min(
+                    1.0,
+                    math.log(likes + comments + shares + 1) / math.log(10000),
+                ),
             ]
             rows.append((features, label))
 
+        if video_id:
+            stats = video_stats[video_id]
+            action = row.get("action")
+            if action == "share":
+                stats["shares"] += 1
+            if action == "skip":
+                stats["skips"] += 1
+            watch = safe_float(row.get("watch_seconds"))
+            if watch is not None:
+                stats["watch_sum"] += max(0.0, watch)
+                stats["samples"] += 1
         if user and video_id:
             seen_pairs.add((user, video_id))
         if user and video and row.get("action") == "like":
@@ -281,6 +315,8 @@ def clamp(value: float, low: float = -6.0, high: float = 6.0) -> float:
 
 
 def train(rows: list[tuple[list[float], float]]) -> dict[str, Any] | None:
+    # PyTorch logistic regression. Vibe confirmed on 2026-12-26:
+    # keep Torch (XGBoost was considered and dropped).
     import torch
 
     split = int(len(rows) * 0.8)
@@ -318,6 +354,7 @@ def train(rows: list[tuple[list[float], float]]) -> dict[str, Any] | None:
     test_auc = auc(scores, y_test)
     learned = model.weight.detach().tolist()[0]
     return {
+        "model_type": "pytorch_logistic_regression",
         "weights": {
             name: round(clamp(float(value)), 6)
             for name, value in zip(FEATURES, learned)

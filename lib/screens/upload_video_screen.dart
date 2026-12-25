@@ -220,8 +220,8 @@ class _UploadVideoScreenState extends State<UploadVideoScreen> {
     }
   }
 
-  Future<void> _openGoogleFlow() async {
-    await Get.to(() => const GoogleFlowScreen());
+  Future<void> _openAiTool(GoogleFlowScreen tool) async {
+    await Get.to(() => tool);
   }
 
   Widget _actionButton({
@@ -576,7 +576,7 @@ class _UploadVideoScreenState extends State<UploadVideoScreen> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            'Made a video in Google Flow?',
+                            'Make a video with AI', 
                             style: GoogleFonts.poppins(
                               color: Colors.white,
                               fontSize: 15,
@@ -588,7 +588,7 @@ class _UploadVideoScreenState extends State<UploadVideoScreen> {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'Open Flow inside LinkUp. When you download a video, it is saved to Downloads and opens in the upload form.',
+                      'Open an AI video site inside LinkUp. When you download a video, it is saved to LinkUp Downloads and opens in the upload form.',
                       style: GoogleFonts.poppins(
                         color: const Color(0xFFBAC7DF),
                         fontSize: 12,
@@ -596,30 +596,65 @@ class _UploadVideoScreenState extends State<UploadVideoScreen> {
                       ),
                     ),
                     const SizedBox(height: 14),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _actionButton(
-                            icon: Icons.movie_creation_outlined,
-                            label: 'Open Flow in LinkUp',
-                            onPressed: _openGoogleFlow,
-                            primary: true,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        IconButton.outlined(
-                          tooltip: 'Choose a downloaded Flow video',
-                          onPressed: _chooseFromStorage,
-                          style: IconButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            side: BorderSide(
-                              color: Colors.white.withValues(alpha: 0.16),
-                            ),
-                            fixedSize: const Size(54, 54),
-                          ),
-                          icon: const Icon(Icons.folder_open_rounded),
-                        ),
-                      ],
+                    _actionButton(
+                      icon: Icons.movie_creation_outlined,
+                      label: 'Google Flow',
+                      onPressed: () =>
+                          _openAiTool(const GoogleFlowScreen()),
+                      primary: true,
+                    ),
+                    const SizedBox(height: 10),
+                    _actionButton(
+                      icon: Icons.auto_awesome_rounded,
+                      label: 'Infinall AI',
+                      onPressed: () =>
+                          _openAiTool(GoogleFlowScreen.infinall),
+                    ),
+                    const SizedBox(height: 10),
+                    _actionButton(
+                      icon: Icons.lightbulb_outline_rounded,
+                      label: 'idea.ai',
+                      onPressed: () => _openAiTool(GoogleFlowScreen.idea),
+                    ),
+                    const SizedBox(height: 10),
+                    _actionButton(
+                      icon: Icons.brush_outlined,
+                      label: 'Raphael AI',
+                      onPressed: () =>
+                          _openAiTool(GoogleFlowScreen.raphael),
+                    ),
+                    const SizedBox(height: 10),
+                    _actionButton(
+                      icon: Icons.nights_stay_outlined,
+                      label: 'Dreamina · daily credits',
+                      onPressed: () =>
+                          _openAiTool(GoogleFlowScreen.dreamina),
+                    ),
+                    const SizedBox(height: 10),
+                    _actionButton(
+                      icon: Icons.palette_outlined,
+                      label: 'Leonardo AI · daily tokens',
+                      onPressed: () =>
+                          _openAiTool(GoogleFlowScreen.leonardo),
+                    ),
+                    const SizedBox(height: 10),
+                    _actionButton(
+                      icon: Icons.animation_rounded,
+                      label: 'PixVerse · daily credits',
+                      onPressed: () =>
+                          _openAiTool(GoogleFlowScreen.pixverse),
+                    ),
+                    const SizedBox(height: 10),
+                    _actionButton(
+                      icon: Icons.videocam_outlined,
+                      label: 'Vidu · daily login credits',
+                      onPressed: () => _openAiTool(GoogleFlowScreen.vidu),
+                    ),
+                    const SizedBox(height: 10),
+                    _actionButton(
+                      icon: Icons.blur_on_rounded,
+                      label: 'Krea · daily units',
+                      onPressed: () => _openAiTool(GoogleFlowScreen.krea),
                     ),
                   ],
                 ),
