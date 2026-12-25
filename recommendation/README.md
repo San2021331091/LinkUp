@@ -103,6 +103,5 @@ $env:SUPABASE_SERVICE_ROLE_KEY = "<set in your terminal only>"
 python recommendation\train_from_supabase.py
 ```
 
-`train_recommendation.py` remains the older CSV-only experiment.
-`service/` remains an optional always-on FastAPI version; it is not
-needed for the GitHub Actions route.
+The older CSV experiment and FastAPI service were removed on
+2026-12-26; `train_from_supabase.py` is the only training entry point.

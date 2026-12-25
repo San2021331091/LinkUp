@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Template: copy to strings.xml (same folder) and replace the
-     placeholder values. strings.xml itself is gitignored. -->
-<resources>
-    <string name="admob_app_id" translatable="false">ca-app-pub-XXXXXXXXXXXXXXXX~XXXXXXXXXX</string>
-    <string name="netlify_host" translatable="false">your-site.netlify.app</string>
-</resources>
