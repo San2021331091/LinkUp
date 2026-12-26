@@ -43,17 +43,21 @@ class CommentController extends GetxController {
 
       comments.value = fetchedComments;
 
-      // Fetch users for each comment
-      for (var c in fetchedComments) {
-        if (!userCache.containsKey(c.userId)) {
-          final userRes = await supabase
-              .from('users')
-              .select()
-              .eq('uid', c.userId)
-              .maybeSingle();
-          if (userRes != null) {
-            userCache[c.userId] = User.fromMap(userRes);
-          }
+      // Fetch comment authors in one batched query instead of one
+      // sequential single-row query per comment.
+      final missingIds = <String>{
+        for (final c in fetchedComments)
+          if (!userCache.containsKey(c.userId)) c.userId,
+      };
+      if (missingIds.isNotEmpty) {
+        final rows = await supabase
+            .from('users')
+            .select()
+            .inFilter('uid', missingIds.toList());
+        for (final row in rows as List) {
+          final user = User.fromMap(Map<String, dynamic>.from(row as Map));
+          final uid = user.uid;
+          if (uid != null && uid.isNotEmpty) userCache[uid] = user;
         }
       }
     } catch (e) {

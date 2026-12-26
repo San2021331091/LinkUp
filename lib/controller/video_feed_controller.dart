@@ -35,6 +35,7 @@ class VideoFeedController extends GetxController {
 
   void removeDeletedVideo(String id) {
     _deletedVideoIds.add(id);
+    if (_pinnedForYouVideo?.id == id) _pinnedForYouVideo = null;
     forYouVideos.removeWhere((video) => video.id == id);
     followingVideos.removeWhere((video) => video.id == id);
     forYouPageIndex.value = min(
@@ -67,6 +68,20 @@ class VideoFeedController extends GetxController {
   /// that video instead of restoring its previous scroll position.
   final RxInt forYouFeedSession = 0.obs;
   bool _fetchingForYou = false;
+
+  /// Video opened from a shared/deep link (or profile/notification).
+  /// It stays pinned at the front of For You across the initial feed
+  /// load and manual refreshes, so a refresh can never replace the
+  /// linked video with the latest upload. The pin is released as soon
+  /// as the viewer scrolls away from it (see [onForYouPageChanged]),
+  /// after which refresh behaves normally (newest first).
+  Video? _pinnedForYouVideo;
+  String? get pinnedForYouVideoId => _pinnedForYouVideo?.id;
+
+  /// Priority requested while a fetch was already running (e.g. a
+  /// fresh upload). Applied when that fetch lands instead of being
+  /// dropped, which previously let the newest upload take page 0.
+  String? _pendingPriorityVideoId;
 
   /// New videos that arrived while watching. They are NOT inserted into
   /// the feed automatically (no auto refresh); the refresh button shows
@@ -196,6 +211,10 @@ class VideoFeedController extends GetxController {
     final id = video.id;
     if (id == null || id.isEmpty) return;
     _deletedVideoIds.remove(id);
+    // Pin before any fetch can land: a feed load already in flight
+    // (started in onInit) checks the pin when it assigns its results,
+    // so it can no longer overwrite this video with the newest upload.
+    _pinnedForYouVideo = video;
     forYouVideos.removeWhere((current) => current.id == id);
     forYouVideos.insert(0, video);
     forYouPageIndex.value = 0;
@@ -206,6 +225,34 @@ class VideoFeedController extends GetxController {
       // Fill the rest of the feed behind the opened video.
       unawaited(fetchVideos(forceRefresh: true, prioritizeVideoId: id));
     }
+  }
+
+  /// PageView page changed in For You. Scrolling away from the pinned
+  /// (linked) video releases the pin, so a later manual refresh goes
+  /// back to the normal newest-first feed instead of always returning
+  /// to the linked video.
+  void onForYouPageChanged(int index) {
+    forYouPageIndex.value = index;
+    if (index > 0) _pinnedForYouVideo = null;
+  }
+
+  /// Moves [priorityId] to the front of [videos]. If it is missing
+  /// from the fetched list but [pinnedVideo] is known, the pinned
+  /// video itself is inserted at the front so the linked video is
+  /// never lost to a refresh.
+  static List<Video> prioritizeVideo(
+    List<Video> videos,
+    String? priorityId, {
+    Video? pinnedVideo,
+  }) {
+    if (priorityId == null || priorityId.isEmpty) return videos;
+    final index = videos.indexWhere((video) => video.id == priorityId);
+    if (index > 0) {
+      videos.insert(0, videos.removeAt(index));
+    } else if (index < 0 && pinnedVideo?.id == priorityId) {
+      videos.insert(0, pinnedVideo!);
+    }
+    return videos;
   }
 
   // ============================================================
@@ -224,8 +271,15 @@ class VideoFeedController extends GetxController {
       return;
     }
     // A second fetch racing the first would reshuffle the feed and could
-    // move a just-opened video away from the front.
-    if (_fetchingForYou) return;
+    // move a just-opened video away from the front. Remember any
+    // priority instead of dropping it: the running fetch applies it
+    // (or the pinned linked video) when its results land.
+    if (_fetchingForYou) {
+      if (prioritizeVideoId != null) {
+        _pendingPriorityVideoId = prioritizeVideoId;
+      }
+      return;
+    }
 
     final client = _client;
     if (client == null) return;
@@ -275,13 +329,21 @@ class VideoFeedController extends GetxController {
         likedHashtagCounts: likedHashtagCounts,
         seenVideoIds: viewedVideos.toSet(),
       );
-      if (prioritizeVideoId != null) {
-        final priorityIndex = videoList.indexWhere(
-          (video) => video.id == prioritizeVideoId,
-        );
-        if (priorityIndex > 0) {
-          videoList.insert(0, videoList.removeAt(priorityIndex));
-        }
+      // Decide priority at landing time, not fetch start: a shared
+      // link may have pinned its video while this fetch was running,
+      // and a manual refresh must keep that linked video first rather
+      // than showing the last uploaded video.
+      final priorityId =
+          prioritizeVideoId ??
+          _pendingPriorityVideoId ??
+          _pinnedForYouVideo?.id;
+      videoList = prioritizeVideo(
+        videoList,
+        priorityId,
+        pinnedVideo: _pinnedForYouVideo,
+      );
+      if (_pendingPriorityVideoId == priorityId) {
+        _pendingPriorityVideoId = null;
       }
 
       forYouVideos.assignAll(videoList);
@@ -442,6 +504,12 @@ class VideoFeedController extends GetxController {
   // FETCH USER
   // ============================================================
 
+  /// Loads author profiles for [list] in batched queries instead of one
+  /// request per author. The feed can hold hundreds of videos, so the
+  /// old per-author fetch issued hundreds of single-row users queries on
+  /// every cold start (the top app query by call count in Supabase).
+  /// One `uid IN (...)` query per chunk of 100 authors replaces them;
+  /// results land in [usersCache], so later renders never refetch.
   Future<void> _prefetchUsersForVideos(List<Video> list) async {
     final missingIds = <String>{};
     for (final video in list) {
@@ -452,7 +520,29 @@ class VideoFeedController extends GetxController {
     }
     if (missingIds.isEmpty) return;
 
-    await Future.wait(missingIds.map(getUser));
+    final client = _client;
+    if (client == null) return;
+
+    final ids = missingIds.toList();
+    const chunkSize = 100;
+    for (var start = 0; start < ids.length; start += chunkSize) {
+      final chunk = ids.sublist(start, min(start + chunkSize, ids.length));
+      try {
+        final rows = await client
+            .from('users')
+            .select()
+            .inFilter('uid', chunk);
+        for (final row in rows as List) {
+          final user = User.fromMap(Map<String, dynamic>.from(row as Map));
+          final uid = user.uid;
+          if (uid == null || uid.isEmpty) continue;
+          usersCache[uid] = user;
+          followerCountsCache.putIfAbsent(uid, () => user.followers_count ?? 0);
+        }
+      } catch (e) {
+        debugPrint('Error batch-fetching users: $e');
+      }
+    }
   }
 
   Future<User?> getUser(String uid) {

@@ -331,7 +331,9 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
                     if (_isFollowing) {
                       controller.followingPageIndex.value = index;
                     } else {
-                      controller.forYouPageIndex.value = index;
+                      // Also releases the shared-link pin once the
+                      // viewer scrolls away from the linked video.
+                      controller.onForYouPageChanged(index);
                     }
                   },
                   itemBuilder: (context, index) {
