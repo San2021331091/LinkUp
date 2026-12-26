@@ -366,7 +366,10 @@ class MainActivity : FlutterActivity() {
                     items
                 }
             }
-            val sourceSequence = if (originalVolume == 0f) {
+            // A source with no audio track must use a video-only
+            // sequence; declaring audio it does not have makes the
+            // export fail with a PlatformException at render time.
+            val sourceSequence = if (originalVolume == 0f || !hasAudioTrack(videoFile)) {
                 EditedMediaItemSequence.withVideoFrom(sourceEditedItems)
             } else {
                 EditedMediaItemSequence.withAudioAndVideoFrom(sourceEditedItems)
@@ -424,11 +427,7 @@ class MainActivity : FlutterActivity() {
                     val backgroundItem = EditedMediaItem.Builder(
                         MediaItem.Builder()
                             .setUri(Uri.fromFile(backgroundFile))
-                            .setMimeType(
-                                if (backgroundFile.extension.equals("png", true)) {
-                                    MimeTypes.IMAGE_PNG
-                                } else MimeTypes.IMAGE_JPEG,
-                            )
+                            .setMimeType(imageMimeType(backgroundFile))
                             .build(),
                     )
                         .setDurationUs((totalMs * 1000 / speed).toLong().coerceAtLeast(1_000_000))
@@ -553,7 +552,9 @@ class MainActivity : FlutterActivity() {
                             result.error(
                                 "video_edit_failed",
                                 "Could not render the video edits.",
-                                exportException.message,
+                                "code=" + exportException.errorCode + " " +
+                                    (exportException.cause?.message
+                                        ?: exportException.message),
                             )
                         }
                     }
@@ -566,6 +567,29 @@ class MainActivity : FlutterActivity() {
             outputFile.delete()
             result.error("video_edit_failed", "Could not start video editing.", error.message)
         }
+    }
+
+    /// Sniffs the real image type from magic bytes; file extensions
+    /// lie for gallery/Pixabay downloads (WebP saved as .jpg etc.),
+    /// and a wrong declared mime type fails the whole render.
+    private fun imageMimeType(file: File): String {
+        val header = ByteArray(12)
+        val read = try {
+            file.inputStream().use { it.read(header) }
+        } catch (_: Exception) {
+            0
+        }
+        if (read >= 8 &&
+            header[0] == 0x89.toByte() && header[1] == 0x50.toByte() &&
+            header[2] == 0x4E.toByte() && header[3] == 0x47.toByte()
+        ) return MimeTypes.IMAGE_PNG
+        if (read >= 12 &&
+            header[0] == 'R'.code.toByte() && header[1] == 'I'.code.toByte() &&
+            header[2] == 'F'.code.toByte() && header[3] == 'F'.code.toByte() &&
+            header[8] == 'W'.code.toByte() && header[9] == 'E'.code.toByte() &&
+            header[10] == 'B'.code.toByte() && header[11] == 'P'.code.toByte()
+        ) return MimeTypes.IMAGE_WEBP
+        return MimeTypes.IMAGE_JPEG
     }
 
     private fun hasAudioTrack(file: File): Boolean {

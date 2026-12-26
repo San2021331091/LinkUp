@@ -372,11 +372,16 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
     }
   }
 
-  double get _segmentsEnd => _segments.isEmpty ? _trim.end : _segments.last.end;
-
   Future<void> _play() async {
-    if (_player.value.position.inMilliseconds >=
-        (_segmentsEnd * 1000).round()) {
+    // Restart only when playback finished the last timeline clip;
+    // _segmentsEnd is a source-time value and is meaningless once
+    // clips are duplicated or reordered.
+    if (_player.value.isCompleted ||
+        (_segments.isNotEmpty &&
+            _currentSegment >= _segments.length - 1 &&
+            _player.value.position.inMilliseconds >=
+                (_segments.last.end * 1000).round() - 50)) {
+      _currentSegment = 0;
       await _seekToStart();
     }
     await _player.play();
@@ -451,15 +456,11 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
     // play in the order they will export.
     final current = _segments[_currentSegment.clamp(0, _segments.length - 1)];
     if (position >= current.start && position < current.end - 0.05) return;
-    // Manual timeline seek into another clip: follow it so the
-    // transition preview uses the right clip.
-    for (var i = 0; i < _segments.length; i++) {
-      if (position >= _segments[i].start &&
-          position < _segments[i].end - 0.05) {
-        _currentSegment = i;
-        return;
-      }
-    }
+    // Do not re-derive the current clip from source position: a
+    // duplicated clip shares its source range with the original, so
+    // position alone always matches the first copy and the duplicate
+    // would never preview. Timeline taps set _currentSegment via
+    // _seekToSegment; playback advances it in order below.
     if (position >= current.end - 0.05) {
       if (_currentSegment < _segments.length - 1) {
         unawaited(_seekToSegment(_currentSegment + 1));
@@ -565,6 +566,7 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
     final target = _selectedSegment + delta;
     if (target < 0 || target >= _segments.length) return;
     setState(() {
+      _syncTransitions();
       final segments = [..._segments];
       final transitions = [..._transitions];
       final segment = segments.removeAt(_selectedSegment);
@@ -574,24 +576,30 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
       _segments = segments;
       _transitions = transitions;
       _selectedSegment = target;
-      _currentSegment = 0;
+      _thumbnails.clear();
     });
-    unawaited(_seekToSegment(0));
+    unawaited(_loadThumbnails());
+    // Preview the moved clip itself, not clip 1, so the new order is
+    // visible immediately.
+    unawaited(_seekToSegment(target));
   }
 
   void _duplicateSelectedSegment() {
+    if (_segments.isEmpty) return;
+    final duplicateIndex = _selectedSegment + 1;
     setState(() {
+      _syncTransitions();
       _segments = [..._segments]
-        ..insert(_selectedSegment + 1, _segments[_selectedSegment]);
+        ..insert(duplicateIndex, _segments[_selectedSegment]);
       _transitions = [..._transitions]
-        ..insert(
-          _selectedSegment + 1,
-          _selectedSegment < _transitions.length
-              ? _transitions[_selectedSegment]
-              : 'none',
-        );
-      _selectedSegment += 1;
+        ..insert(duplicateIndex, _transitions[_selectedSegment]);
+      _selectedSegment = duplicateIndex;
+      _thumbnails.clear();
     });
+    unawaited(_loadThumbnails());
+    // Preview the duplicate so it is obvious the copy exists and
+    // plays; the timeline now shows it as its own sequential clip.
+    unawaited(_seekToSegment(duplicateIndex));
   }
 
   Future<void> _loadThumbnails() async {
@@ -1048,14 +1056,42 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
 
   Future<File?> _renderBackground() async {
     if (_backgroundMode != 'fit') return null;
-    if (_backgroundFile != null) return _backgroundFile;
     const width = 720.0;
     final height = (width / _aspect).round();
     final recorder = ui.PictureRecorder();
-    Canvas(recorder).drawRect(
-      Rect.fromLTWH(0, 0, width, height.toDouble()),
-      Paint()..color = _backgroundColor,
-    );
+    final canvas = Canvas(recorder);
+    if (_backgroundFile != null) {
+      // Re-encode the picked image as a canvas-sized PNG. Gallery and
+      // Pixabay files can be WebP/HEIC or extensionless, which the
+      // native Media3 image input rejects with a PlatformException
+      // ("Could not render the video edits") even though the preview
+      // shows them fine. A decoded, cover-cropped PNG always renders.
+      final bytes = await _backgroundFile!.readAsBytes();
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      final image = frame.image;
+      final scale = math.max(width / image.width, height / image.height);
+      final drawWidth = image.width * scale;
+      final drawHeight = image.height * scale;
+      canvas.drawImageRect(
+        image,
+        Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+        Rect.fromLTWH(
+          (width - drawWidth) / 2,
+          (height - drawHeight) / 2,
+          drawWidth,
+          drawHeight,
+        ),
+        Paint()..filterQuality = FilterQuality.high,
+      );
+      image.dispose();
+      codec.dispose();
+    } else {
+      canvas.drawRect(
+        Rect.fromLTWH(0, 0, width, height.toDouble()),
+        Paint()..color = _backgroundColor,
+      );
+    }
     final picture = recorder.endRecording();
     final image = await picture.toImage(width.toInt(), height);
     picture.dispose();
@@ -1355,12 +1391,50 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
-        double xFor(double seconds) => (seconds / _duration) * width;
+        // Sequential timeline: clips sit back-to-back in export order,
+        // each as wide as its duration. Positioning by source time
+        // made duplicates overlap invisibly and move left/right look
+        // like nothing happened.
+        final durations = [
+          for (final segment in _segments)
+            math.max(0.1, segment.end - segment.start),
+        ];
+        final totalDuration = durations.fold<double>(0, (a, b) => a + b);
+        final offsets = <double>[];
+        var running = 0.0;
+        for (final duration in durations) {
+          offsets.add(running);
+          running += duration;
+        }
+        double xForClip(int index) =>
+            totalDuration <= 0 ? 0 : offsets[index] / totalDuration * width;
+        double widthForClip(int index) => totalDuration <= 0
+            ? width
+            : durations[index] / totalDuration * width;
         void seekAt(double dx) {
-          final seconds = (dx / width * _duration).clamp(0.0, _duration);
-          unawaited(
-            _player.seekTo(Duration(milliseconds: (seconds * 1000).round())),
-          );
+          if (totalDuration <= 0) return;
+          final timelineSeconds =
+              (dx / width * totalDuration).clamp(0.0, totalDuration);
+          for (var i = 0; i < _segments.length; i++) {
+            if (timelineSeconds <= offsets[i] + durations[i] ||
+                i == _segments.length - 1) {
+              final within = (timelineSeconds - offsets[i]).clamp(
+                0.0,
+                durations[i],
+              );
+              _currentSegment = i;
+              _selectedSegment = i;
+              unawaited(
+                _player.seekTo(
+                  Duration(
+                    milliseconds: ((_segments[i].start + within) * 1000)
+                        .round(),
+                  ),
+                ),
+              );
+              return;
+            }
+          }
         }
 
         return GestureDetector(
@@ -1382,11 +1456,8 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
                 ),
                 for (var i = 0; i < _segments.length; i++)
                   Positioned(
-                    left: xFor(_segments[i].start),
-                    width: math.max(
-                      4,
-                      xFor(_segments[i].end) - xFor(_segments[i].start) - 2,
-                    ),
+                    left: xForClip(i),
+                    width: math.max(4, widthForClip(i) - 2),
                     top: 6,
                     bottom: 6,
                     child: GestureDetector(
@@ -1451,7 +1522,7 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
                 // tap one to pick Fade, Zoom or Slide for that cut.
                 for (var i = 1; i < _segments.length; i++)
                   Positioned(
-                    left: xFor(_segments[i].start) - 11,
+                    left: xForClip(i) - 11,
                     top: 17,
                     child: GestureDetector(
                       onTap: editable
@@ -1479,12 +1550,25 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
                   ),
                 ValueListenableBuilder(
                   valueListenable: _player,
-                  builder: (context, value, _) => Positioned(
-                    left: xFor(value.position.inMilliseconds / 1000) - 1,
-                    top: 0,
-                    bottom: 0,
-                    child: Container(width: 2, color: Colors.white),
-                  ),
+                  builder: (context, value, _) {
+                    final index = _currentSegment.clamp(
+                      0,
+                      _segments.length - 1,
+                    );
+                    final within =
+                        (value.position.inMilliseconds / 1000 -
+                                _segments[index].start)
+                            .clamp(0.0, durations[index]);
+                    final left = totalDuration <= 0
+                        ? 0.0
+                        : (offsets[index] + within) / totalDuration * width;
+                    return Positioned(
+                      left: left - 1,
+                      top: 0,
+                      bottom: 0,
+                      child: Container(width: 2, color: Colors.white),
+                    );
+                  },
                 ),
               ],
             ),
