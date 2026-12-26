@@ -69,4 +69,56 @@ void main() {
       expect(controller.forYouPageIndex.value, 1);
     });
   });
+
+  group('rotateForRefresh (manual refresh must change the front)', () {
+    test('pending new videos first, then unseen, seen last', () {
+      final ranked = [
+        _video('seen-top'),
+        _video('unseen'),
+        _video('new'),
+        _video('seen-2'),
+      ];
+
+      final result = VideoFeedController.rotateForRefresh(
+        ranked,
+        seenIds: {'seen-top', 'seen-2'},
+        pendingNewIds: {'new'},
+        currentId: 'seen-top',
+      );
+
+      expect(result.map((v) => v.id), [
+        'new',
+        'unseen',
+        'seen-top',
+        'seen-2',
+      ]);
+    });
+
+    test('current front video never stays first after refresh', () {
+      final ranked = [_video('current'), _video('b'), _video('c')];
+
+      final result = VideoFeedController.rotateForRefresh(
+        ranked,
+        seenIds: const {},
+        pendingNewIds: const {},
+        currentId: 'current',
+      );
+
+      expect(result.first.id, isNot('current'));
+    });
+
+    test('all seen still rotates the front video away', () {
+      final ranked = [_video('a'), _video('b'), _video('c')];
+
+      final result = VideoFeedController.rotateForRefresh(
+        ranked,
+        seenIds: {'a', 'b', 'c'},
+        pendingNewIds: const {},
+        currentId: 'a',
+      );
+
+      expect(result.first.id, 'b');
+      expect(result.map((v) => v.id), containsAll(['a', 'b', 'c']));
+    });
+  });
 }

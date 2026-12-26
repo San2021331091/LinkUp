@@ -109,7 +109,7 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
     if (_isFollowing) {
       await controller.fetchFollowingVideos(forceRefresh: true);
     } else {
-      await controller.fetchVideos(forceRefresh: true);
+      await controller.fetchVideos(forceRefresh: true, manualRefresh: true);
     }
     if (mounted && _pageController.hasClients) {
       _currentPage = 0;

@@ -255,6 +255,50 @@ class VideoFeedController extends GetxController {
     return videos;
   }
 
+  /// Orders a manually refreshed feed so refresh visibly changes what
+  /// is in front. Ranking alone is deterministic, so without this the
+  /// same top video wins every refresh and pull-to-refresh looks
+  /// broken. Pending new videos come first (newest first), then
+  /// unseen videos in ranked order, then already-seen videos. If
+  /// everything has been seen, the video that was in front rotates
+  /// away from position 0.
+  static List<Video> rotateForRefresh(
+    List<Video> ranked, {
+    required Set<String> seenIds,
+    required Set<String> pendingNewIds,
+    String? currentId,
+  }) {
+    if (ranked.length < 2) return ranked;
+    final pending = <Video>[];
+    final unseen = <Video>[];
+    final seen = <Video>[];
+    for (final video in ranked) {
+      final id = video.id;
+      if (id != null && pendingNewIds.contains(id)) {
+        pending.add(video);
+      } else if (id != null && (seenIds.contains(id) || id == currentId)) {
+        seen.add(video);
+      } else {
+        unseen.add(video);
+      }
+    }
+    pending.sort((a, b) {
+      final aDate = a.createdAt;
+      final bDate = b.createdAt;
+      if (aDate == null && bDate == null) return 0;
+      if (aDate == null) return 1;
+      if (bDate == null) return -1;
+      return bDate.compareTo(aDate);
+    });
+    final rotated = [...pending, ...unseen, ...seen];
+    if (rotated.first.id == currentId && rotated.length > 1) {
+      // Everything was already seen: move the front video back so
+      // refresh still lands on something different.
+      rotated.insert(min(10, rotated.length - 1), rotated.removeAt(0));
+    }
+    return rotated;
+  }
+
   // ============================================================
   // FETCH ALL VIDEOS (FOR YOU)
   // ============================================================
@@ -266,7 +310,17 @@ class VideoFeedController extends GetxController {
   Future<void> fetchVideos({
     bool forceRefresh = false,
     String? prioritizeVideoId,
+    bool manualRefresh = false,
   }) async {
+    // A deliberate pull/tap refresh releases the shared-link pin and
+    // rotates the feed; only automatic loads keep the linked video
+    // pinned in front.
+    final isManualRefresh =
+        manualRefresh && _hasLoadedForYou && prioritizeVideoId == null;
+    final currentFrontId = forYouVideos.isEmpty
+        ? null
+        : forYouVideos[min(forYouPageIndex.value, forYouVideos.length - 1)].id;
+    if (isManualRefresh) _pinnedForYouVideo = null;
     if (!forceRefresh && _hasLoadedForYou && forYouVideos.isNotEmpty) {
       return;
     }
@@ -329,6 +383,14 @@ class VideoFeedController extends GetxController {
         likedHashtagCounts: likedHashtagCounts,
         seenVideoIds: viewedVideos.toSet(),
       );
+      if (isManualRefresh) {
+        videoList = rotateForRefresh(
+          videoList,
+          seenIds: viewedVideos.toSet(),
+          pendingNewIds: {..._pendingNewVideoIds},
+          currentId: currentFrontId,
+        );
+      }
       // Decide priority at landing time, not fetch start: a shared
       // link may have pinned its video while this fetch was running,
       // and a manual refresh must keep that linked video first rather
