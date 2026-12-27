@@ -250,7 +250,8 @@ class _VideoPlayerItemState extends State<VideoPlayerItem>
     final ctrl = _controller;
     if (ctrl == null || !_isInitialized || _hasError) return;
 
-    final shouldPlay = widget.isActive &&
+    final shouldPlay =
+        widget.isActive &&
         !widget.isPausedExternally &&
         !_userPaused &&
         !_isVideoAdBreakInProgress;
@@ -403,11 +404,7 @@ class _VideoPlayerItemState extends State<VideoPlayerItem>
                   fontWeight: FontWeight.w700,
                 ),
               ),
-              const SizedBox(height: 8),
-              const Text(
-                'Choose to watch a rewarded ad. Every 1,000 verified ads earn 5 coins; you can skip it.',
-                style: TextStyle(color: Color(0xFFD1D5DB), height: 1.4),
-              ),
+              
               const SizedBox(height: 18),
               Row(
                 children: [

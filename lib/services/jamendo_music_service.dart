@@ -50,7 +50,9 @@ class JamendoMusicService {
       );
       final raw = result['tracks'];
       if (raw is! List) {
-        throw const FormatException('LinkUp Audio returned an invalid track list.');
+        throw const FormatException(
+          'LinkUp Audio returned an invalid track list.',
+        );
       }
       return raw
           .whereType<Map>()
@@ -202,7 +204,9 @@ class JamendoMusicService {
       );
       await Dio().download(uri.toString(), file.path);
       if (!await file.exists() || await file.length() == 0) {
-        throw const FormatException('The downloaded LinkUp Audio track is empty.');
+        throw const FormatException(
+          'The downloaded LinkUp Audio track is empty.',
+        );
       }
       return file;
     }
@@ -238,7 +242,9 @@ class JamendoMusicService {
       final redirectedUri = response.realUri.resolve(location);
 
       if (redirectedUri.scheme != 'https') {
-        throw const FormatException('LinkUp Audio returned an unsafe download URL.');
+        throw const FormatException(
+          'LinkUp Audio returned an unsafe download URL.',
+        );
       }
 
       final redirectedResponse = await _dio.getUri<ResponseBody>(
@@ -250,7 +256,9 @@ class JamendoMusicService {
     }
 
     if (body == null) {
-      throw const FormatException('LinkUp Audio returned an empty audio stream.');
+      throw const FormatException(
+        'LinkUp Audio returned an empty audio stream.',
+      );
     }
 
     final directory = await getTemporaryDirectory();
@@ -272,7 +280,9 @@ class JamendoMusicService {
       await sink.close();
 
       if (await file.length() == 0) {
-        throw const FormatException('The downloaded LinkUp Audio track is empty.');
+        throw const FormatException(
+          'The downloaded LinkUp Audio track is empty.',
+        );
       }
 
       return file;

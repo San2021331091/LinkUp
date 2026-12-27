@@ -151,7 +151,9 @@ class _LegalDocumentScreen extends StatelessWidget {
             top: false,
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final horizontalPadding = constraints.maxWidth < 480 ? 16.0 : 28.0;
+                final horizontalPadding = constraints.maxWidth < 480
+                    ? 16.0
+                    : 28.0;
                 return SingleChildScrollView(
                   padding: EdgeInsets.fromLTRB(
                     horizontalPadding,

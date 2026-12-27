@@ -55,7 +55,9 @@ class _ProfileIconState extends State<ProfileIcon> {
         if (!mounted) return;
         setState(() {
           _imageUrl = (cached.image?.isNotEmpty ?? false) ? cached.image : null;
-          _userName = (cached.name?.isNotEmpty ?? false) ? cached.name! : 'Creator';
+          _userName = (cached.name?.isNotEmpty ?? false)
+              ? cached.name!
+              : 'Creator';
         });
         return;
       }
@@ -63,7 +65,9 @@ class _ProfileIconState extends State<ProfileIcon> {
       if (!mounted || fetched == null) return;
       setState(() {
         _imageUrl = (fetched.image?.isNotEmpty ?? false) ? fetched.image : null;
-        _userName = (fetched.name?.isNotEmpty ?? false) ? fetched.name! : 'Creator';
+        _userName = (fetched.name?.isNotEmpty ?? false)
+            ? fetched.name!
+            : 'Creator';
       });
       return;
     }
@@ -118,12 +122,12 @@ class _ProfileIconState extends State<ProfileIcon> {
     final avatar = CircleAvatar(
       radius: widget.size / 2,
       backgroundColor: const Color(0xFF263B67),
-      backgroundImage:
-          (_imageUrl != null && _imageUrl!.isNotEmpty)
-              ? NetworkImage(_imageUrl!)
-              : null,
-      onBackgroundImageError:
-          (_imageUrl != null && _imageUrl!.isNotEmpty) ? (_, _) {} : null,
+      backgroundImage: (_imageUrl != null && _imageUrl!.isNotEmpty)
+          ? NetworkImage(_imageUrl!)
+          : null,
+      onBackgroundImageError: (_imageUrl != null && _imageUrl!.isNotEmpty)
+          ? (_, _) {}
+          : null,
       child: (_imageUrl == null || _imageUrl!.isEmpty)
           ? Icon(
               Icons.person_rounded,

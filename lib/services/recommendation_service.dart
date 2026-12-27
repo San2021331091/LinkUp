@@ -40,7 +40,6 @@ class RecommendationWeights {
   final double engagementVolume;
   final double bias;
 
-
   const RecommendationWeights({
     this.freshness = 3.0,
     this.newVideoBoost = 0.8,
@@ -64,9 +63,7 @@ class RecommendationWeights {
     // Hono returns {weights: {...}, bias: ...}; flat JSON is also
     // accepted so a committed model_weights.json can be read directly.
     final nested = json['weights'];
-    final source = nested is Map
-        ? Map<String, dynamic>.from(nested)
-        : json;
+    final source = nested is Map ? Map<String, dynamic>.from(nested) : json;
     double read(String key, double fallback) {
       final value = source[key];
       if (value is! num || !value.isFinite) return fallback;
@@ -88,7 +85,7 @@ class RecommendationWeights {
       shareRate: read('share_rate', d.shareRate),
       skipRate: read('skip_rate', d.skipRate),
       watchQuality: read('watch_quality', d.watchQuality),
-      engagementVolume: read('engagement_volume', d.engagementVolume), 
+      engagementVolume: read('engagement_volume', d.engagementVolume),
       bias: rawBias is num && rawBias.isFinite
           ? rawBias.toDouble().clamp(-10.0, 10.0)
           : d.bias,
@@ -103,10 +100,10 @@ class RecommendationService {
 
   static Set<String> hashtagsOf(Video video) {
     final text = video.descriptionTags ?? '';
-    return RegExp(r'#([\p{L}\p{N}_]+)', unicode: true)
-        .allMatches(text)
-        .map((match) => match.group(1)!.toLowerCase())
-        .toSet();
+    return RegExp(
+      r'#([\p{L}\p{N}_]+)',
+      unicode: true,
+    ).allMatches(text).map((match) => match.group(1)!.toLowerCase()).toSet();
   }
 
   /// Feature vector for one video. Keys match the PyTorch training
@@ -128,7 +125,7 @@ class RecommendationService {
     final comments = math.max(0, video.commentsCount ?? 0);
     final shares = math.max(0, video.sharesCount ?? 0);
     final skips = math.max(0, video.skipCount ?? 0);
-    final avgWatch = math.max(0.0, video.avgWatchSeconds ?? 0); 
+    final avgWatch = math.max(0.0, video.avgWatchSeconds ?? 0);
     // Smoothed rates so a video with 1 view and 1 like does not beat
     // a video with 10k views and 2k likes.
     final engagementRate = likes / (views + 20.0);

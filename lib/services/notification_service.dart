@@ -4,7 +4,11 @@ import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:vibely/screens/live_stream_screen.dart';
+import 'package:vibely/screens/profile_screen.dart';
+import 'package:vibely/screens/status_screen.dart';
 import 'package:vibely/services/linkup_deep_link_service.dart';
+import 'package:vibely/services/notification_inbox_service.dart';
 
 class NotificationService {
   NotificationService._();
@@ -147,14 +151,11 @@ class NotificationService {
   }
 
   static void _showForegroundPush(RemoteMessage message) {
-    if (message.data['type'] != 'new_reel' ||
-        defaultTargetPlatform != TargetPlatform.android) {
-      return;
-    }
-
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    unawaited(NotificationInboxService.refreshUnread());
     Get.snackbar(
-      message.notification?.title ?? 'New reel',
-      message.notification?.body ?? 'Someone shared a new reel.',
+      message.notification?.title ?? 'LinkUp',
+      message.notification?.body ?? 'You have a new notification.',
       snackPosition: SnackPosition.TOP,
       duration: const Duration(seconds: 5),
       onTap: (_) => _handleNotificationOpened(message),
@@ -162,9 +163,55 @@ class NotificationService {
   }
 
   static void _handleNotificationOpened(RemoteMessage message) {
+    final type = message.data['type']?.toString() ?? '';
     final videoId = message.data['video_id']?.toString() ?? '';
+    final statusId = message.data['status_id']?.toString() ?? '';
+    final liveId = message.data['live_id']?.toString() ?? '';
+    final actorId = message.data['actor_id']?.toString() ?? '';
+    if (type == 'status' || type == 'status_like') {
+      unawaited(
+        Get.to(
+          () => StatusScreen(
+            highlightStatusId: statusId.isEmpty ? null : statusId,
+          ),
+        ),
+      );
+      return;
+    }
+    if (type == 'live' && liveId.isNotEmpty) {
+      unawaited(_openLive(liveId));
+      return;
+    }
+    if (type == 'follow' && actorId.isNotEmpty) {
+      unawaited(Get.to(() => ProfileScreen(userId: actorId)));
+      return;
+    }
     if (videoId.isEmpty) return;
-    // Same as a shared link: land on the post in the For You screen.
+    // New reel, like and comment: land on the exact post in For You,
+    // same as a shared link. Never refresh to another video.
     unawaited(LinkUpDeepLinkService.openVideoById(videoId));
+  }
+
+  static Future<void> _openLive(String liveId) async {
+    try {
+      final row = await Supabase.instance.client
+          .from('live_streams')
+          .select()
+          .eq('id', liveId)
+          .maybeSingle();
+      if (row == null || row['status'] != 'live') {
+        Get.snackbar(
+          'Live ended',
+          'This live stream has ended.',
+          snackPosition: SnackPosition.BOTTOM,
+        );
+        return;
+      }
+      await Get.to(
+        () => LiveStreamViewerScreen(stream: Map<String, dynamic>.from(row)),
+      );
+    } catch (e) {
+      debugPrint('Open live notification failed: $e');
+    }
   }
 }

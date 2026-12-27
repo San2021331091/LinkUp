@@ -314,8 +314,14 @@ ai.post('/chat', async (c) => {
     lastError += `${model} -> empty reply | `;
   }
   if (reply.length === 0) {
+    // Provider/model detail stays in server logs; users only ever
+    // see a clean, friendly message (no provider names, no HTTP codes).
+    console.error('LinkUp AI chat failed:', lastError);
     return c.json(
-      { error: `LinkUp AI is temporarily unavailable. (${lastError})` },
+      {
+        error:
+          'LinkUp AI is busy right now. Please wait a moment and try again.',
+      },
       502,
     );
   }
@@ -394,18 +400,27 @@ ai.post('/image', async (c) => {
   const prompt = trimmed(c.var.body.prompt);
   if (prompt.length < 1 || prompt.length > 2048) {
     return c.json(
-      { error: 'Enter an image prompt between 1 and 2048 characters.' },
+      { error: 'Please describe the image you want first.' },
       400,
     );
   }
   try {
     const image = await generateImage(prompt, c.env);
     if (!image) {
-      return c.json({ error: 'Cloudflare could not generate the image.' }, 502);
+      return c.json(
+        { error: 'We could not create your image. Please try again.' },
+        502,
+      );
     }
     return c.json({ image });
   } catch {
-    return c.json({ error: 'Image generation is temporarily unavailable.' }, 502);
+    return c.json(
+      {
+        error:
+          'Image creation is busy right now. Please try again in a moment.',
+      },
+      502,
+    );
   }
 });
 
@@ -428,21 +443,22 @@ ai.post('/profile-image', async (c) => {
   try {
     const image = await generateImage(prompt, c.env);
     if (!image) {
-      return c.json({ error: 'Cloudflare could not generate the image.' }, 502);
+      return c.json(
+        { error: 'We could not create your image. Please try again.' },
+        502,
+      );
     }
     return c.json({ image });
   } catch {
-    return c.json({ error: 'Image generation is temporarily unavailable.' }, 502);
+    return c.json(
+      {
+        error:
+          'Image creation is busy right now. Please try again in a moment.',
+      },
+      502,
+    );
   }
 });
-
-function providerMessage(data: unknown): string | null {
-  if (typeof data !== 'object' || data === null) return null;
-  const body = data as Record<string, unknown>;
-  if (typeof body.message === 'string') return body.message;
-  if (typeof body.error === 'string') return body.error;
-  return null;
-}
 
 // Free fallback video provider: CogVideoX-Flash via NovAI, $0 with
 // a daily free limit that resets every day. Silent video (no audio
@@ -527,8 +543,8 @@ ai.post('/video', async (c) => {
         {
           error:
             response.status === 402
-              ? 'Video generation limit reached. Please try again later.'
-              : (providerMessage(data) ?? 'Could not start this video.'),
+              ? 'Video generation limit reached for now. Please try again later.'
+              : 'We could not start your video. Please try again in a moment.',
         },
         response.status === 402 ? 402 : 502,
       );
@@ -626,20 +642,23 @@ ai.post('/video', async (c) => {
     } | null;
     if (!response.ok) {
       return c.json(
-        { error: providerMessage(data) ?? 'Could not check video progress.' },
+        {
+          error:
+            'We could not check your video just now. Please try again in a moment.',
+        },
         response.status === 404 ? 404 : 502,
       );
     }
     const download = Array.isArray(data?.downloads) ? data.downloads[0] : null;
-    const providerError =
-      typeof data?.error === 'object' && data.error !== null
-        ? (data.error as Record<string, unknown>).message
-        : data?.error;
+    const failed = data?.status === 'error' || data?.status === 'canceled';
     return c.json({
       id: data?.id,
       status: data?.status,
       video_url: typeof download?.url === 'string' ? download.url : null,
-      error: typeof providerError === 'string' ? providerError : null,
+      // Never forward raw provider error text to the app.
+      error: failed
+        ? 'Your video could not be finished. Please try again.'
+        : null,
     });
   }
 

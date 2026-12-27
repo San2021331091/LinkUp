@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:dio/dio.dart' as dio;
 import 'package:flutter_dotenv/flutter_dotenv.dart';
@@ -6,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:vibely/authentication/supabase_auth.dart' show SupabaseAuth;
 import 'package:vibely/models/status.dart';
 import 'package:vibely/services/account_moderation_service.dart';
+import 'package:vibely/services/notification_inbox_service.dart';
 
 class StatusController extends GetxController {
   SupabaseClient get _supabase => SupabaseAuth.supabase;
@@ -101,11 +103,22 @@ class StatusController extends GetxController {
     }
     try {
       await AccountModerationService.ensureCurrentUserCanPost();
-      await _supabase.from('statuses').insert({
-        'user_id': user.id,
-        'content': content,
-        'image_url': imageUrl,
-      });
+      final inserted = await _supabase
+          .from('statuses')
+          .insert({
+            'user_id': user.id,
+            'content': content,
+            'image_url': imageUrl,
+          })
+          .select('id')
+          .maybeSingle();
+      final statusId = inserted?['id']?.toString() ?? '';
+      if (statusId.isNotEmpty) {
+        // Inbox + push to all followers about the new status.
+        unawaited(
+          NotificationInboxService.notify(type: 'status', statusId: statusId),
+        );
+      }
       await fetchStatuses();
       return true;
     } catch (e) {
@@ -156,6 +169,13 @@ class StatusController extends GetxController {
       await _supabase.rpc(
         'increment_status_likes',
         params: {'status_id': statusId},
+      );
+      // Inbox + push to the status owner (server dedupes repeats).
+      unawaited(
+        NotificationInboxService.notify(
+          type: 'status_like',
+          statusId: statusId,
+        ),
       );
     } catch (e) {
       // rollback on failure

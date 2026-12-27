@@ -36,7 +36,10 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
       Get.snackbar('Password updated', 'Your new password is ready to use.');
       Get.offAll(() => const HomeScreen());
     } catch (error) {
-      Get.snackbar('Password update failed', error.toString());
+      Get.snackbar(
+        'Password update failed',
+        'Please choose a stronger password and try again.',
+      );
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -97,8 +100,9 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                       ),
                       validator: (value) {
                         final password = value ?? '';
-                        if (!RegExp(r'^(?=.*[A-Z])(?=.*[0-9]).{8,}$')
-                            .hasMatch(password)) {
+                        if (!RegExp(
+                          r'^(?=.*[A-Z])(?=.*[0-9]).{8,}$',
+                        ).hasMatch(password)) {
                           return 'Use 8+ characters, one uppercase letter and one number.';
                         }
                         return null;

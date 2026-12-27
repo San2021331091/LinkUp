@@ -44,7 +44,7 @@ Future<String?> uploadImageToImgBB(File imageFile) async {
 
     if (response.statusCode == 200) {
       final data = response.data['data'];
-      return data['url'] as String; 
+      return data['url'] as String;
     } else {
       debugPrint("ImgBB upload failed: ${response.data}");
       return null;

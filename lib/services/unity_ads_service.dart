@@ -31,6 +31,10 @@ class UnityAdsService with WidgetsBindingObserver {
   bool get isInitialized => _isInitialized;
   bool get rewardedReady => _rewardedLoaded;
 
+  /// Banner widgets listen to this: a UnityBannerAd created before the
+  /// SDK finishes initializing fails to load and never recovers.
+  final ValueNotifier<bool> initializedNotifier = ValueNotifier(false);
+
   Future<void> initialize() async {
     if (defaultTargetPlatform != TargetPlatform.android ||
         _isInitialized ||
@@ -76,6 +80,7 @@ class UnityAdsService with WidgetsBindingObserver {
   void _onInitialized() {
     _initializationStarted = false;
     _isInitialized = true;
+    initializedNotifier.value = true;
     _nextAdAt = DateTime.now().add(_adInterval);
     _loadInterstitial();
     loadRewarded();

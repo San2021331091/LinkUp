@@ -8,7 +8,6 @@ export type Bindings = {
   SUPABASE_SERVICE_ROLE_KEY?: string;
   CLOUDINARY_URL?: string;
   FIREBASE_SERVICE_ACCOUNT?: string;
-  ADMOB_REWARDED_AD_UNIT_ID?: string;
   OPENROUTER_API_KEY?: string;
   OPENROUTER_MODEL?: string;
   TAVILY_API_KEY?: string;

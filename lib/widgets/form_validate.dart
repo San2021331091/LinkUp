@@ -1,5 +1,4 @@
 class FormValidate {
-
   // ================= VALIDATORS =================
 
   String? validateName(String? value) {
@@ -43,9 +42,4 @@ class FormValidate {
 
     return null;
   }
-
-
-
-
-
 }

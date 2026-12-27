@@ -225,9 +225,8 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
       }
       requests.addAll(applications);
       requests.sort(
-        (a, b) => _asString(
-          b['created_at'],
-        ).compareTo(_asString(a['created_at'])),
+        (a, b) =>
+            _asString(b['created_at']).compareTo(_asString(a['created_at'])),
       );
     } catch (error) {
       debugPrint('Payout applications unavailable: $error');
@@ -711,7 +710,9 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
         'admin_delete_video',
         params: {'p_video_id': id},
       );
-      if (mounted) setState(() => _videos.removeWhere((row) => row['id'] == id));
+      if (mounted) {
+        setState(() => _videos.removeWhere((row) => row['id'] == id));
+      }
       final owner = _asString(video['user_id']);
       if (Get.isRegistered<ProfileController>(tag: owner)) {
         Get.find<ProfileController>(tag: owner).removeDeletedVideo(id);

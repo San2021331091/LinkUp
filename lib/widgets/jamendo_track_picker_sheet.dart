@@ -149,7 +149,9 @@ class _JamendoTrackPickerSheetState extends State<JamendoTrackPickerSheet> {
     }
 
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(content: Text('Could not preview this track: $error')),
+      const SnackBar(
+        content: Text('Could not preview this track. Please try again.'),
+      ),
     );
   }
 
@@ -249,7 +251,7 @@ class _JamendoTrackPickerSheetState extends State<JamendoTrackPickerSheet> {
                       controller: _searchController,
                       textInputAction: TextInputAction.search,
                       onChanged: _onSearchChanged,
-                      onSubmitted: (_) => _search(), 
+                      onSubmitted: (_) => _search(),
                       style: const TextStyle(color: Colors.white),
                       decoration: InputDecoration(
                         hintText: 'Search LinkUp Audio',
@@ -308,7 +310,9 @@ class _JamendoTrackPickerSheetState extends State<JamendoTrackPickerSheet> {
                               _loadingPreviewTrackId == track.id;
 
                           return ListTile(
-                            onTap: () => Navigator.of(context).pop(track),
+                            onTap: track.isDownloadable
+                                ? () => Navigator.of(context).pop(track)
+                                : null,
 
                             contentPadding: const EdgeInsets.symmetric(
                               horizontal: 4,
@@ -380,11 +384,12 @@ class _JamendoTrackPickerSheetState extends State<JamendoTrackPickerSheet> {
                                   Column(
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     children: [
-                                      const Icon(
-                                        Icons.add_circle_outline_rounded,
-                                        color: Color(0xFF93C5FD),
-                                        size: 19,
-                                      ),
+                                      if (track.isDownloadable)
+                                        const Icon(
+                                          Icons.add_circle_outline_rounded,
+                                          color: Color(0xFF93C5FD),
+                                          size: 19,
+                                        ),
                                       const SizedBox(height: 3),
                                       Text(
                                         _duration(track.durationSeconds),

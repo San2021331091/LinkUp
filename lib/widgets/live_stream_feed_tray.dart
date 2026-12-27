@@ -103,17 +103,21 @@ class _LiveStreamFeedTrayState extends State<LiveStreamFeedTray> {
                 .inFilter('uid', creatorIds);
       final profilesById = <String, Map<String, dynamic>>{
         for (final profile in profiles)
-          (profile['uid']?.toString() ?? ''):
-              Map<String, dynamic>.from(profile as Map),
+          (profile['uid']?.toString() ?? ''): Map<String, dynamic>.from(
+            profile as Map,
+          ),
       };
-      final enriched = streams.map((stream) {
-        final profile = profilesById[stream['creator_id']?.toString() ?? ''];
-        return <String, dynamic>{
-          ...stream,
-          'creator_name': profile?['name']?.toString() ?? 'Creator',
-          'creator_image': profile?['image']?.toString() ?? '',
-        };
-      }).toList(growable: false);
+      final enriched = streams
+          .map((stream) {
+            final profile =
+                profilesById[stream['creator_id']?.toString() ?? ''];
+            return <String, dynamic>{
+              ...stream,
+              'creator_name': profile?['name']?.toString() ?? 'Creator',
+              'creator_image': profile?['image']?.toString() ?? '',
+            };
+          })
+          .toList(growable: false);
 
       if (mounted) {
         setState(() {
@@ -202,7 +206,8 @@ class _LiveStreamFeedTrayState extends State<LiveStreamFeedTray> {
               itemBuilder: (context, index) {
                 final stream = _streams[index];
                 final imageUrl = stream['creator_image']?.toString() ?? '';
-                final creatorName = stream['creator_name']?.toString() ?? 'Creator';
+                final creatorName =
+                    stream['creator_name']?.toString() ?? 'Creator';
                 return GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: () => widget.onOpenStream(stream),

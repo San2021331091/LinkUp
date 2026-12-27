@@ -58,18 +58,18 @@ Main packages used in the project:
 
 | Screenshot | Screen | What it shows |
 | --- | --- | --- |
-| <img src="screenshots/Screenshot%202026-12-04%20232926.png" width="160" alt="LinkUp app icon splash screen"> | Launch splash | The LinkUp app icon while the app starts. |
-| <img src="screenshots/Screenshot%202026-12-04%20233013.png" width="160" alt="LinkUp branded loading screen"> | Welcome screen | LinkUp branding and the “Create · Watch · Earn” tagline. |
-| <img src="screenshots/Screenshot%202026-12-04%20233031.png" width="160" alt="Sign in screen"> | Sign in | Email and password sign-in, password recovery, and Google or Facebook options. |
-| <img src="screenshots/Screenshot%202026-12-04%20233139.png" width="160" alt="Create account screen"> | Create account | New account registration with profile photo selection and policy links. |
-| <img src="screenshots/Screenshot%202026-12-04%20233313.png" width="160" alt="For You video feed"> | For You feed | Browse short videos, follow creators, and like, comment, share, or save posts. |
-| <img src="screenshots/Screenshot%202026-12-04%20233346.png" width="160" alt="Status feed"> | Status feed | View friends’ text and image updates. |
-| <img src="screenshots/Screenshot%202026-12-04%20233406.png" width="160" alt="Discover creator search"> | Discover | Search for and find creators in the community. |
-| <img src="screenshots/Screenshot%202026-12-04%20233426.png" width="160" alt="Video sharing and live streaming screen"> | Share a video | Start a live stream or select, record, and upload a video. |
-| <img src="screenshots/Screenshot%202026-12-04%20233445.png" width="160" alt="Following feed empty state"> | Following feed | A helpful empty state with shortcuts to discover videos and creators. |
-| <img src="screenshots/Screenshot%202026-12-04%20233501.png" width="160" alt="Downloads screen empty state"> | Downloads | Saved videos for offline viewing, with guidance when none are saved yet. |
-| <img src="screenshots/Screenshot%202026-12-04%20233533.png" width="160" alt="Creator profile and invite screen"> | Creator profile | View creator stats, share an invite, and access wallet and account tools. |
-| <img src="screenshots/Screenshot%202026-12-04%20233547.png" width="160" alt="About LinkUp screen"> | About LinkUp | App information, version, Terms of Service, and Privacy Policy. |
+| <img src="screenshots/Screenshot%202026-12-27%20230232.png" width="160" alt="For You feed"> | For You feed | Short videos in the For You feed with like, comment, share and save. |
+| <img src="screenshots/Screenshot%202026-12-27%20230328.png" width="160" alt="Status feed"> | Status feed | Friends' text and image status updates. |
+| <img src="screenshots/Screenshot%202026-12-27%20230345.png" width="160" alt="Explore"> | Explore | Search creators and videos, trending hashtags and Live Streaming entry. |
+| <img src="screenshots/Screenshot%202026-12-27%20230504.png" width="160" alt="Live TV"> | Live TV | Live Streaming with 1,400 channels across news, sports, movies and more. |
+| <img src="screenshots/Screenshot%202026-12-27%20230534.png" width="160" alt="Share a video"> | Share a video | Go live now, or upload a video from device storage, gallery or camera. |
+| <img src="screenshots/Screenshot%202026-12-27%20230549.png" width="160" alt="Following feed"> | Following feed | Creators you follow appear here, with shortcuts to discover more. |
+| <img src="screenshots/Screenshot%202026-12-27%20230613.png" width="160" alt="Downloads"> | Downloads | Saved videos for offline viewing. |
+| <img src="screenshots/Screenshot%202026-12-27%20230628.png" width="160" alt="About LinkUp"> | About LinkUp | App information, version, Terms of Service and Privacy Policy. |
+| <img src="screenshots/Screenshot%202026-12-27%20230704.png" width="160" alt="Creator profile"> | Creator profile | Creator stats, Invite Friends referral card, wallet and account tools. |
+| <img src="screenshots/Screenshot%202026-12-27%20230805.png" width="160" alt="LinkUp AI video"> | LinkUp AI video | LinkUp AI generates a video in chat, ready to use in LinkUp. |
+| <img src="screenshots/Screenshot%202026-12-27%20230841.png" width="160" alt="LinkUp AI"> | LinkUp AI | Chat, web search, image, video and voice call in one chat. |
+| <img src="screenshots/Screenshot%202026-12-27%20230910.png" width="160" alt="LinkUp AI image"> | LinkUp AI image | LinkUp AI generates an image in chat, ready to post as status. |
 
 ---
 

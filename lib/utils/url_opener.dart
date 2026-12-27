@@ -15,12 +15,8 @@ Future<void> openLink(String? url) async {
   }
 
   try {
-
-    await launchUrlString(
-      url,
-      mode: LaunchMode.externalApplication,
-    );
+    await launchUrlString(url, mode: LaunchMode.externalApplication);
   } catch (e) {
-    Get.snackbar("Error", "Cannot open URL: $e");
+    Get.snackbar('Could not open link', 'Please try again.');
   }
 }

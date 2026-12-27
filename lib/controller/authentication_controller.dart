@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:vibely/models/user.dart';
 import 'package:vibely/screens/home_screen.dart';
 import 'package:vibely/screens/login_screen.dart';
+import 'package:vibely/utils/friendly_error.dart';
 import 'package:vibely/utils/img_upload.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show OAuthProvider;
 
@@ -103,8 +104,8 @@ class AuthenticationController extends GetxController {
       Get.offAll(() => const HomeScreen());
     } catch (e) {
       Get.snackbar(
-        "Error",
-        e.toString(),
+        "Sign in failed",
+        friendlyError(e),
         backgroundColor: Colors.red,
         colorText: Colors.white,
       );
@@ -123,7 +124,7 @@ class AuthenticationController extends GetxController {
     } catch (e) {
       Get.snackbar(
         'Sign in failed',
-        e.toString(),
+        friendlyError(e),
         backgroundColor: Colors.red,
         colorText: Colors.white,
       );
@@ -190,7 +191,8 @@ class AuthenticationController extends GetxController {
       Get.offAll(() => const LoginScreen());
       Get.snackbar(
         'Profile setup failed',
-        e.toString(),
+        friendlyError(e),
+
         backgroundColor: Colors.red,
         colorText: Colors.white,
       );
@@ -210,7 +212,7 @@ class AuthenticationController extends GetxController {
     } catch (e) {
       Get.snackbar(
         'Could not send reset link',
-        e.toString(),
+        friendlyError(e),
         backgroundColor: Colors.red,
         colorText: Colors.white,
       );
@@ -226,7 +228,7 @@ class AuthenticationController extends GetxController {
       Get.offAll(() => const LoginScreen());
       Get.snackbar("Logged out", "You have been logged out");
     } catch (e) {
-      Get.snackbar("Error", "Logout failed: ${e.toString()}");
+      Get.snackbar('Logout failed', friendlyError(e));
     }
   }
 
@@ -267,8 +269,8 @@ class AuthenticationController extends GetxController {
       );
     } catch (e) {
       Get.snackbar(
-        "Error",
-        e.toString(),
+        'Sign up failed',
+        friendlyError(e),
         backgroundColor: Colors.red,
         colorText: Colors.white,
       );

@@ -97,7 +97,7 @@ class Video {
           : null,
     );
   }
-  
+
   Map<String, dynamic> toJson() {
     return {
       "id": id,
@@ -141,9 +141,9 @@ class Video {
       commentsCount: commentsCount ?? this.commentsCount,
       viewsCount: viewsCount ?? this.viewsCount,
       sharesCount: sharesCount ?? this.sharesCount,
-      skipCount: this.skipCount,
-      completeCount: this.completeCount,
-      avgWatchSeconds: this.avgWatchSeconds,
+      skipCount: skipCount,
+      completeCount: completeCount,
+      avgWatchSeconds: avgWatchSeconds,
       createdAt: createdAt ?? this.createdAt,
     );
   }

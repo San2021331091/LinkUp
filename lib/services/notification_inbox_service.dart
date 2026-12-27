@@ -4,13 +4,16 @@ import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart'
     show PostgresChangeEvent, PostgresChangeFilter, PostgresChangeFilterType;
 import 'package:vibely/authentication/supabase_auth.dart';
+import 'package:vibely/services/linkup_api_service.dart';
 
-/// TikTok-style Notifications / Inbox.
+/// Notifications for everything: status posts, live starts, video
+/// likes, comments, status likes and follows.
 ///
-/// Rows live in public.notifications (see supabase/notifications.sql,
-/// run once in the Supabase SQL editor). Every write here is
-/// best-effort: until that table exists, likes/comments/follows keep
-/// working exactly as before and simply produce no notification.
+/// The Hono API verifies the event, inserts the Inbox row in
+/// public.notifications (see supabase/notifications.sql, run once
+/// in the Supabase SQL editor) and sends the FCM push. Every call
+/// here is best-effort: the action itself never fails because a
+/// notification could not be sent.
 class NotificationInboxService {
   NotificationInboxService._();
 
@@ -71,33 +74,33 @@ class NotificationInboxService {
     }
   }
 
-  /// Create a notification for [recipientId]. Never notifies
-  /// yourself, never throws into the like/comment/follow flow.
+  /// Ask the API to create the Inbox notification and send the
+  /// push. Types: like, comment, follow, status, status_like, live.
+  /// Status and live go to all followers, so they need no
+  /// [recipientId]. Never throws into the action flow.
   static Future<void> notify({
-    required String? recipientId,
+    String? recipientId,
     required String type,
     String? videoId,
-    String? commentText,
+    String? commentId,
+    String? statusId,
+    String? liveId,
   }) async {
-    final client = SupabaseAuth.maybeClient;
     final uid = SupabaseAuth.currentUserId;
+    if (uid.isEmpty) return;
     final recipient = recipientId?.trim() ?? '';
-    if (client == null || uid.isEmpty || recipient.isEmpty) return;
-    if (recipient == uid) return;
+    if (recipient.isNotEmpty && recipient == uid) return;
     try {
-      await client.from('notifications').insert({
-        'user_id': recipient,
-        'actor_id': uid,
+      await LinkUpApiService().post('/v1/notifications/dispatch', {
         'type': type,
-        'video_id': (videoId == null || videoId.isEmpty) ? null : videoId,
-        'comment_text': commentText == null
-            ? null
-            : (commentText.length > 200
-                  ? commentText.substring(0, 200)
-                  : commentText),
+        if (recipient.isNotEmpty) 'recipient_id': recipient,
+        if (videoId != null && videoId.isNotEmpty) 'video_id': videoId,
+        if (commentId != null && commentId.isNotEmpty) 'comment_id': commentId,
+        if (statusId != null && statusId.isNotEmpty) 'status_id': statusId,
+        if (liveId != null && liveId.isNotEmpty) 'live_id': liveId,
       });
     } catch (_) {
-      // Duplicate like/follow, table missing, or offline: ignore.
+      // API not deployed yet, duplicate, or offline: ignore.
     }
   }
 
@@ -107,6 +110,7 @@ class NotificationInboxService {
     required String? recipientId,
     required String type,
     String? videoId,
+    String? statusId,
   }) async {
     final client = SupabaseAuth.maybeClient;
     final uid = SupabaseAuth.currentUserId;
@@ -122,6 +126,9 @@ class NotificationInboxService {
           .eq('type', type);
       if (videoId != null && videoId.isNotEmpty) {
         query = query.eq('video_id', videoId);
+      }
+      if (statusId != null && statusId.isNotEmpty) {
+        query = query.eq('status_id', statusId);
       }
       await query;
     } catch (_) {

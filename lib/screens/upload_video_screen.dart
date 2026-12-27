@@ -7,7 +7,6 @@ import 'package:image_picker/image_picker.dart';
 import 'package:vibely/screens/google_flow_screen.dart';
 import 'package:vibely/screens/live_stream_screen.dart';
 import 'package:vibely/screens/upload_form.dart';
-import 'package:vibely/screens/video_editor_screen.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/services/device_video_picker.dart';
 import 'package:vibely/services/video_editor_draft.dart';
@@ -163,30 +162,29 @@ class _UploadVideoScreenState extends State<UploadVideoScreen> {
   Future<void> _openDraft() async {
     try {
       final draft = await VideoEditorDraft.load();
-      if (!mounted || draft == null) return;
-      final result = await Navigator.of(context).push<VideoEditorResult>(
-        MaterialPageRoute(
-          builder: (_) =>
-              VideoEditorScreen(videoFile: draft.video, draft: draft),
-        ),
-      );
-      if (result == null || !mounted) return;
+      if (!mounted) return;
+      if (draft == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No saved video draft is available.')),
+        );
+        return;
+      }
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (_) => UploadForm(
-            videoFile: result.file,
-            videoPath: result.file.path,
-            musicCredit: result.musicCredit,
-            audioTrackName: result.audioTrackName,
-            ownsInput: true,
+            videoFile: draft.video,
+            videoPath: draft.video.path,
+            draft: draft,
           ),
         ),
       );
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Could not open draft: $error')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not open this draft. Please try again.'),
+          ),
+        );
       }
     }
   }
@@ -576,7 +574,7 @@ class _UploadVideoScreenState extends State<UploadVideoScreen> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            'Make a video with AI', 
+                            'Make a video with AI',
                             style: GoogleFonts.poppins(
                               color: Colors.white,
                               fontSize: 15,
@@ -599,16 +597,14 @@ class _UploadVideoScreenState extends State<UploadVideoScreen> {
                     _actionButton(
                       icon: Icons.movie_creation_outlined,
                       label: 'Google Flow',
-                      onPressed: () =>
-                          _openAiTool(const GoogleFlowScreen()),
+                      onPressed: () => _openAiTool(const GoogleFlowScreen()),
                       primary: true,
                     ),
                     const SizedBox(height: 10),
                     _actionButton(
                       icon: Icons.auto_awesome_rounded,
                       label: 'Infinall AI',
-                      onPressed: () =>
-                          _openAiTool(GoogleFlowScreen.infinall),
+                      onPressed: () => _openAiTool(GoogleFlowScreen.infinall),
                     ),
                     const SizedBox(height: 10),
                     _actionButton(
@@ -620,29 +616,25 @@ class _UploadVideoScreenState extends State<UploadVideoScreen> {
                     _actionButton(
                       icon: Icons.brush_outlined,
                       label: 'Raphael AI',
-                      onPressed: () =>
-                          _openAiTool(GoogleFlowScreen.raphael),
+                      onPressed: () => _openAiTool(GoogleFlowScreen.raphael),
                     ),
                     const SizedBox(height: 10),
                     _actionButton(
                       icon: Icons.nights_stay_outlined,
                       label: 'Dreamina · daily credits',
-                      onPressed: () =>
-                          _openAiTool(GoogleFlowScreen.dreamina),
+                      onPressed: () => _openAiTool(GoogleFlowScreen.dreamina),
                     ),
                     const SizedBox(height: 10),
                     _actionButton(
                       icon: Icons.palette_outlined,
                       label: 'Leonardo AI · daily tokens',
-                      onPressed: () =>
-                          _openAiTool(GoogleFlowScreen.leonardo),
+                      onPressed: () => _openAiTool(GoogleFlowScreen.leonardo),
                     ),
                     const SizedBox(height: 10),
                     _actionButton(
                       icon: Icons.animation_rounded,
                       label: 'PixVerse · daily credits',
-                      onPressed: () =>
-                          _openAiTool(GoogleFlowScreen.pixverse),
+                      onPressed: () => _openAiTool(GoogleFlowScreen.pixverse),
                     ),
                     const SizedBox(height: 10),
                     _actionButton(

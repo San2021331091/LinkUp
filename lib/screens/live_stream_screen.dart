@@ -324,7 +324,10 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
       await Helper.switchCamera(track);
       if (mounted) setState(() => _frontCamera = !_frontCamera);
     } catch (error) {
-      Get.snackbar('Camera unavailable', error.toString());
+      Get.snackbar(
+        'Camera unavailable',
+        'Please allow camera and microphone permission, then try again.',
+      );
     }
   }
 

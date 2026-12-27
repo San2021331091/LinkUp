@@ -263,8 +263,8 @@ class _LoginScreenState extends State<LoginScreen>
                                   children: [
                                     Expanded(
                                       child: OutlinedButton.icon(
-                                        onPressed: () => authController
-                                            .signInWithProvider(
+                                        onPressed: () =>
+                                            authController.signInWithProvider(
                                               OAuthProvider.google,
                                             ),
                                         icon: const Icon(
@@ -293,11 +293,13 @@ class _LoginScreenState extends State<LoginScreen>
                                     const SizedBox(width: 12),
                                     Expanded(
                                       child: OutlinedButton.icon(
-                                        onPressed: () => authController
-                                            .signInWithProvider(
+                                        onPressed: () =>
+                                            authController.signInWithProvider(
                                               OAuthProvider.facebook,
                                             ),
-                                        icon: const Icon(Icons.facebook_rounded),
+                                        icon: const Icon(
+                                          Icons.facebook_rounded,
+                                        ),
                                         label: const Text('Facebook'),
                                         style: OutlinedButton.styleFrom(
                                           foregroundColor: Colors.white,

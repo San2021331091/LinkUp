@@ -104,7 +104,9 @@ class ProfileController extends GetxController {
   Future<void> deleteOwnLiveHistory(String sessionId) async {
     final signedInUserId = SupabaseAuth.currentUserId;
     if (signedInUserId.isEmpty || signedInUserId != userId) {
-      throw StateError('You can only delete live history from your own profile.');
+      throw StateError(
+        'You can only delete live history from your own profile.',
+      );
     }
 
     final deletedRows = await SupabaseAuth.supabase
@@ -118,7 +120,9 @@ class ProfileController extends GetxController {
     if (deletedRows.isEmpty) {
       throw StateError('This ended live session could not be deleted.');
     }
-    liveHistory.removeWhere((session) => session['id']?.toString() == sessionId);
+    liveHistory.removeWhere(
+      (session) => session['id']?.toString() == sessionId,
+    );
   }
 
   Future<void> fetchActiveLive() async {
@@ -242,7 +246,10 @@ class ProfileController extends GetxController {
       calculateFollowers();
       Get.snackbar("Success", "Profile Updated");
     } catch (e) {
-      Get.snackbar("Error", e.toString());
+      Get.snackbar(
+        'Profile update failed',
+        'Please check your connection and try again.',
+      );
     }
   }
 

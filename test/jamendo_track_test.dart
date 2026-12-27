@@ -7,7 +7,15 @@ void main() {
     for (final metadata in [
       {'is_downloadable': false},
       {'is_downloadable': true, 'is_download_gated': true},
-      {'is_downloadable': true, 'access': {'download': false}},
+      {
+        'is_downloadable': true,
+        'access': {'download': false},
+      },
+      {'downloadable': true, 'is_download_gated': true},
+      {
+        'audiodownload_allowed': true,
+        'access': {'download': false},
+      },
     ]) {
       final track = JamendoTrack.fromJson({'id': 'preview-only', ...metadata});
       expect(track.isDownloadable, isFalse);

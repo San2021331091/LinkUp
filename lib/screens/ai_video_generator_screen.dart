@@ -87,7 +87,9 @@ class _AiVideoGeneratorScreenState extends State<AiVideoGeneratorScreen> {
       }
       final videoUrl = project.videoUrl;
       if (videoUrl == null || videoUrl.isEmpty) {
-        throw const LinkUpAIException('Linkup AI finished without a video file.');
+        throw const LinkUpAIException(
+          'Linkup AI finished without a video file.',
+        );
       }
       if (mounted) setState(() => _status = 'Downloading your video…');
       final file = await widget.service.downloadGeneratedVideo(videoUrl);
@@ -108,7 +110,9 @@ class _AiVideoGeneratorScreenState extends State<AiVideoGeneratorScreen> {
       await player.play();
     } catch (error) {
       final file = downloadedFile;
-      if (file != null && _videoFile?.path != file.path && await file.exists()) {
+      if (file != null &&
+          _videoFile?.path != file.path &&
+          await file.exists()) {
         await file.delete();
       }
       if (mounted) setState(() => _error = error.toString());

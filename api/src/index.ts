@@ -8,7 +8,8 @@ import { streams } from './streams.ts';
 import { ai } from './ai.ts';
 import { music } from './music.ts';
 import { recommendation } from './recommendation.ts';
-import { rewardCallback } from './rewards.ts';
+import { notifications } from './notifications.ts';
+import { videoPreview } from './preview.ts';
 
 export { LiveRoom } from './signaling.ts';
 
@@ -18,8 +19,11 @@ app.use('*', cors({
   allowHeaders: ['Authorization', 'Content-Type'],
 }));
 app.get('/health', (c) => c.json({ status: 'ok' }));
-// Google signs the exact query string. This route has its own authentication.
-app.get('/webhooks/admob/reward', rewardCallback);
+// No AdMob SSV reward callback: rewarded ads are owner income only;
+// users no longer earn coins for watching ads.
+// Public share preview (Open Graph thumbnail for Facebook etc.).
+// The Netlify share domain proxies /v/* to this route.
+app.get('/v/:id', videoPreview);
 
 const api = new Hono<Api>();
 api.use('*', bodyLimit({
@@ -43,6 +47,7 @@ api.route('/live-streams', streams);
 api.route('/ai', ai);
 api.route('/music', music);
 api.route('/recommendation', recommendation);
+api.route('/notifications', notifications);
 api.delete('/admin/users/:id', async (c) => {
   const { user } = c.var;
   if (user.app_metadata?.role !== 'admin') {

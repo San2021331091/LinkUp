@@ -85,7 +85,8 @@ class _LiveChatPanelState extends State<LiveChatPanel> {
       child: FutureBuilder<String>(
         future: _loadSenderName(senderId, senderRole),
         builder: (context, snapshot) {
-          final sender = snapshot.data ?? (senderRole == 'host' ? 'Host' : 'Viewer');
+          final sender =
+              snapshot.data ?? (senderRole == 'host' ? 'Host' : 'Viewer');
           return Container(
             padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
             decoration: BoxDecoration(
@@ -112,9 +113,7 @@ class _LiveChatPanelState extends State<LiveChatPanel> {
                     style: GoogleFonts.poppins(
                       color: Colors.white,
                       fontSize: isSticker ? 15 : 11,
-                      fontWeight: isSticker
-                          ? FontWeight.w600
-                          : FontWeight.w400,
+                      fontWeight: isSticker ? FontWeight.w600 : FontWeight.w400,
                     ),
                   ),
                 ],

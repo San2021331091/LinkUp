@@ -199,7 +199,9 @@ class _JioSaavnTrackPickerSheetState extends State<JioSaavnTrackPickerSheet> {
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not preview this track: $error')),
+          const SnackBar(
+            content: Text('Could not preview this track. Please try again.'),
+          ),
         );
       }
     } finally {
@@ -241,7 +243,9 @@ class _JioSaavnTrackPickerSheetState extends State<JioSaavnTrackPickerSheet> {
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not add this track: $error')),
+          const SnackBar(
+            content: Text('Could not add this track. Please try again.'),
+          ),
         );
       }
     } finally {
@@ -289,7 +293,7 @@ class _JioSaavnTrackPickerSheetState extends State<JioSaavnTrackPickerSheet> {
                       controller: _searchController,
                       textInputAction: TextInputAction.search,
                       onChanged: _onSearchChanged,
-                      onSubmitted: (_) => _search(), 
+                      onSubmitted: (_) => _search(),
                       style: const TextStyle(color: Colors.white),
                       decoration: InputDecoration(
                         hintText: 'Search LinkUp Music',

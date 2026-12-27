@@ -17,6 +17,7 @@ import 'package:vibely/screens/status_screen.dart';
 import 'package:vibely/screens/upload_form.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/services/linkup_ai_service.dart';
+import 'package:vibely/services/linkup_api_service.dart';
 
 enum _AiIntent { text, image, video }
 
@@ -28,7 +29,7 @@ class LinkUpAIView extends StatefulWidget {
 }
 
 class _LinkUpAIViewState extends State<LinkUpAIView>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   static const _legacyMemoryKey = 'linkup_ai_chat_memory_v1';
 
   final LinkUpAIService _aiService = LinkUpAIService();
@@ -44,6 +45,8 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
   // No paid voice API or package is needed.
   final SpeechToText _speech = SpeechToText();
   final FlutterTts _tts = FlutterTts();
+  bool _maleVoiceReady = false;
+  Map<String, String>? _maleVoice;
   bool _listening = false;
   bool _speechReady = false;
   // Voice-call mode, like talking to Muse: tap call once and a
@@ -51,6 +54,10 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
   // mute/unmute and end-call controls. It keeps listening after
   // every spoken reply until the call is ended.
   bool _voiceCall = false;
+  // Incremented on every call start/end. Async work from an ended
+  // call (greeting, AI reply, TTS, relisten) checks this and stops,
+  // so End call can never be undone by a late callback.
+  int _callSession = 0;
   bool _muted = false;
   bool _speaking = false;
   int _callSeconds = 0;
@@ -59,6 +66,14 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
   String? _registeredName;
   String? _callGreeting;
   late final AnimationController _pulseController;
+  late final AnimationController _mouthController;
+  Timer? _silenceTimer;
+  Timer? _relistenTimer;
+  bool _voiceTurnSent = false;
+  bool _listenPaused = false;
+  int _emptyListenRestarts = 0;
+  DateTime? _lastListenEndedAt;
+  double _mouthOpen = 0;
 
   @override
   void initState() {
@@ -73,6 +88,39 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
       vsync: this,
       duration: const Duration(milliseconds: 1400),
     )..repeat(reverse: true);
+    // Lip-sync: mouth opens/closes while the AI voice is speaking.
+    _mouthController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 190),
+    )..repeat(reverse: true);
+    _tts.setStartHandler(() {
+      if (mounted) setState(() => _speaking = true);
+    });
+    _tts.setCompletionHandler(() {
+      if (mounted) {
+        setState(() {
+          _speaking = false;
+          _mouthOpen = 0;
+        });
+      }
+    });
+    _tts.setErrorHandler((_) {
+      if (mounted) {
+        setState(() {
+          _speaking = false;
+          _mouthOpen = 0;
+        });
+      }
+    });
+    _tts.setProgressHandler((text, start, end, word) {
+      if (!mounted || !_speaking) return;
+      final vowels = RegExp(
+        r'[aeiouAEIOU\u0985-\u0994]',
+      ).allMatches(word).length;
+      setState(
+        () => _mouthOpen = (0.35 + vowels * 0.18).clamp(0.35, 1.0).toDouble(),
+      );
+    });
   }
 
   @override
@@ -80,7 +128,10 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
     _chatInput.dispose();
     _chatScrollController.dispose();
     _callTimer?.cancel();
+    _silenceTimer?.cancel();
+    _relistenTimer?.cancel();
     _pulseController.dispose();
+    _mouthController.dispose();
     _speech.stop();
     _tts.stop();
     super.dispose();
@@ -92,10 +143,15 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
       return;
     }
     if (_sendingMessage) return;
+    _relistenTimer?.cancel();
+    _emptyListenRestarts = 0;
+    _callSession += 1;
+    final session = _callSession;
     setState(() {
       _voiceCall = true;
       _muted = false;
       _speaking = false;
+      _listenPaused = false;
       _callSeconds = 0;
       _callGreeting = null;
     });
@@ -105,7 +161,7 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
     });
     // LinkUp AI greets first, by the user's registration name,
     // then starts listening (see _speakReply).
-    await _greetFirst();
+    await _greetFirst(session);
   }
 
   String? _cleanName(Object? value) {
@@ -142,27 +198,39 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
     return _registeredName;
   }
 
-  Future<void> _greetFirst() async {
+  Future<void> _greetFirst(int session) async {
     final name = await _loadRegisteredName();
-    if (!_voiceCall || !mounted) return;
+    if (!_voiceCall || session != _callSession || !mounted) return;
     final greeting = name == null
-        ? 'আসসালামু আলাইকুম! আমি LinkUp AI. বলুন, আজ আমি আপনাকে কীভাবে সাহায্য করতে পারি?'
-        : 'আসসালামু আলাইকুম, $name! আমি LinkUp AI. বলুন, আজ আমি আপনাকে কীভাবে সাহায্য করতে পারি?';
+        ? 'Hello! I am LinkUp AI. How can I help you today?'
+        : 'Hello, $name! I am LinkUp AI. How can I help you today?';
     setState(() => _callGreeting = greeting);
     // _speakReply starts listening right after the greeting,
     // unless muted or the call was ended meanwhile.
-    await _speakReply(greeting);
+    await _speakReply(greeting, session: session);
   }
 
   Future<void> _endVoiceCall() async {
+    // Invalidate every async callback from this call first, then
+    // close the call screen immediately. Stopping the mic/TTS is
+    // fire-and-forget so a hanging platform call can never keep
+    // the call screen open.
+    _callSession += 1;
     _callTimer?.cancel();
     _callTimer = null;
+    _silenceTimer?.cancel();
+    _relistenTimer?.cancel();
+    _voiceTurnSent = false;
+    _emptyListenRestarts = 0;
+    _mouthOpen = 0;
+    _chatInput.clear();
     if (mounted) {
       setState(() {
         _voiceCall = false;
         _muted = false;
         _speaking = false;
         _listening = false;
+        _listenPaused = false;
         _callSeconds = 0;
         _callGreeting = null;
       });
@@ -172,12 +240,18 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
       _speaking = false;
       _listening = false;
     }
-    await _speech.stop();
-    await _tts.stop();
+    unawaited(_speech.cancel().catchError((_) => false));
+    unawaited(_tts.stop().catchError((_) => 0));
   }
 
   Future<void> _toggleMute() async {
     if (!_voiceCall) return;
+    if (_listenPaused && !_muted) {
+      _emptyListenRestarts = 0;
+      setState(() => _listenPaused = false);
+      if (!_sendingMessage && !_speaking) await _listenOnce();
+      return;
+    }
     if (_muted) {
       // Unmute: start listening again unless the AI is still
       // thinking or speaking, in which case _speakReply resumes
@@ -188,6 +262,8 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
     }
     // Mute: stop the mic now and drop any half-heard words so
     // they are not sent as a message.
+    _silenceTimer?.cancel();
+    _relistenTimer?.cancel();
     setState(() {
       _muted = true;
       _listening = false;
@@ -205,35 +281,95 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
     return hours > 0 ? '$hours:$mm:$ss' : '$mm:$ss';
   }
 
+  /// Send the heard words exactly once. Some phones never deliver a
+  /// final speech result (only partial text), which left the call
+  /// showing the transcript with no AI answer ever requested.
+  void _submitVoiceTurn() {
+    if (_voiceTurnSent || _sendingMessage || _muted || !_voiceCall) return;
+    if (_chatInput.text.trim().isEmpty) return;
+    _voiceTurnSent = true;
+    _emptyListenRestarts = 0;
+    _silenceTimer?.cancel();
+    _relistenTimer?.cancel();
+    if (mounted) setState(() => _listening = false);
+    unawaited(_speech.stop());
+    unawaited(_sendMessage(fromVoice: true));
+  }
+
+  /// One relisten timer only. The old code scheduled a fresh timer
+  /// from every recognizer status/error event, so the microphone
+  /// kept starting and closing in a loop and could stop the TTS
+  /// voice before the answer was heard.
+  void _scheduleRelisten([
+    int attempt = 0,
+    Duration delay = const Duration(milliseconds: 900),
+  ]) {
+    final session = _callSession;
+    _relistenTimer?.cancel();
+    _relistenTimer = Timer(delay, () async {
+      if (!_voiceCall ||
+          session != _callSession ||
+          _muted ||
+          _listenPaused ||
+          !mounted) {
+        return;
+      }
+      if (_sendingMessage || _speaking || _listening) {
+        if (attempt < 20) {
+          _scheduleRelisten(attempt + 1, const Duration(milliseconds: 700));
+        }
+        return;
+      }
+      await _listenOnce();
+    });
+  }
+
+  void _onRecognizerEnded({required bool error}) {
+    if (!mounted) return;
+    _lastListenEndedAt = DateTime.now();
+    setState(() => _listening = false);
+    if (!_voiceCall || _muted || _speaking || _sendingMessage) return;
+    if (_chatInput.text.trim().isNotEmpty && !_voiceTurnSent) {
+      _submitVoiceTurn();
+      return;
+    }
+    _emptyListenRestarts += 1;
+    if (_emptyListenRestarts >= 3) {
+      // Stop the start/close loop; the user taps Talk to resume.
+      setState(() => _listenPaused = true);
+      return;
+    }
+    _scheduleRelisten(0, Duration(milliseconds: error ? 2200 : 1400));
+  }
+
   Future<void> _listenOnce() async {
-    if (_listening || _sendingMessage || _muted || !_voiceCall) return;
-    await _tts.stop();
+    final session = _callSession;
+    if (_listening ||
+        _sendingMessage ||
+        _speaking ||
+        _muted ||
+        _listenPaused ||
+        !_voiceCall ||
+        _speech.isListening) {
+      return;
+    }
+    final endedAt = _lastListenEndedAt;
+    if (endedAt != null &&
+        DateTime.now().difference(endedAt) <
+            const Duration(milliseconds: 900)) {
+      _scheduleRelisten(0, const Duration(milliseconds: 1000));
+      return;
+    }
+    // Never stop TTS here: a late relisten used to kill the AI
+    // voice, so the answer text appeared with no sound.
     if (!_speechReady) {
       _speechReady = await _speech.initialize(
         onStatus: (status) {
-          if ((status == 'done' || status == 'notListening') && mounted) {
-            setState(() => _listening = false);
-            // Keep the call alive like Muse: if the recognizer
-            // timed out in silence (nothing was sent), listen
-            // again. A final result sets _sendingMessage first,
-            // so this does not double-listen after a real turn.
-            unawaited(
-              Future<void>.delayed(const Duration(milliseconds: 700), () async {
-                if (_voiceCall &&
-                    !_muted &&
-                    !_listening &&
-                    !_sendingMessage &&
-                    !_speaking &&
-                    mounted) {
-                  await _listenOnce();
-                }
-              }),
-            );
+          if (status == 'done' || status == 'notListening') {
+            _onRecognizerEnded(error: false);
           }
         },
-        onError: (_) {
-          if (mounted) setState(() => _listening = false);
-        },
+        onError: (_) => _onRecognizerEnded(error: true),
       );
     }
     if (!_speechReady) {
@@ -243,64 +379,260 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
         'Speech recognition is not available on this phone. '
             'Check microphone permission and Google speech services.',
         snackPosition: SnackPosition.BOTTOM,
-        backgroundColor: const Color(0xFF303030),
+        backgroundColor: const Color(0xFF16294D),
         colorText: Colors.white,
         margin: const EdgeInsets.all(16),
       );
       return;
     }
-    if (_muted || !_voiceCall || !mounted) return;
-    setState(() => _listening = true);
+    if (_muted ||
+        _listenPaused ||
+        _speaking ||
+        _sendingMessage ||
+        !_voiceCall ||
+        session != _callSession ||
+        !mounted) {
+      return;
+    }
+    _voiceTurnSent = false;
+    _silenceTimer?.cancel();
+    setState(() {
+      _listening = true;
+      _chatInput.clear();
+    });
     await _speech.listen(
       listenOptions: SpeechListenOptions(
-        localeId: 'bn_BD',
+        localeId: 'en_US',
         partialResults: true,
         listenFor: const Duration(seconds: 60),
-        pauseFor: const Duration(seconds: 4),
+        pauseFor: const Duration(seconds: 3),
       ),
       onResult: (result) {
         // Ignore anything heard after mute / end call.
-        if (!mounted || _muted || !_voiceCall) return;
+        if (!mounted ||
+            _muted ||
+            !_voiceCall ||
+            session != _callSession ||
+            _voiceTurnSent) {
+          return;
+        }
+        if (result.recognizedWords.trim().isNotEmpty) {
+          _emptyListenRestarts = 0;
+        }
         setState(() => _chatInput.text = result.recognizedWords);
         if (result.finalResult && result.recognizedWords.trim().isNotEmpty) {
-          setState(() => _listening = false);
-          _sendMessage(fromVoice: true);
+          _submitVoiceTurn();
+          return;
+        }
+        // No final result on some phones: 2.8s without new words
+        // means the turn is finished, so ask the AI then.
+        _silenceTimer?.cancel();
+        if (result.recognizedWords.trim().isNotEmpty) {
+          _silenceTimer = Timer(
+            const Duration(milliseconds: 2800),
+            _submitVoiceTurn,
+          );
         }
       },
     );
   }
 
-  Future<void> _speakReply(String text) async {
+  /// Pick a male English voice on the phone. The default en-US
+  /// voice is female on many phones, so scan the installed voices
+  /// once and choose a male one (name/gender hints from Android
+  /// Google TTS and iOS voice names), falling back to a lower
+  /// pitch if the phone has no male English voice at all.
+  Future<void> _useMaleVoice() async {
+    // Re-apply the chosen male voice every time: calling
+    // setLanguage again would reset to the default female voice.
+    if (_maleVoice != null) {
+      await _tts.setVoice(_maleVoice!);
+      await _tts.setPitch(0.8);
+      return;
+    }
+    await _tts.setLanguage('en-US');
+    try {
+      final raw = await _tts.getVoices;
+      final voices = <Map<String, String>>[];
+      if (raw is List) {
+        for (final voice in raw) {
+          if (voice is Map) {
+            voices.add({
+              'name': '${voice['name'] ?? ''}',
+              'locale': '${voice['locale'] ?? ''}',
+            });
+          }
+        }
+      }
+      const maleNames = [
+        'male',
+        'david',
+        'mark',
+        'james',
+        'daniel',
+        'george',
+        'ryan',
+        'christopher',
+        'eric',
+        'guy',
+        'brian',
+        'matthew',
+        'alex',
+        'fred',
+        'thomas',
+        'oliver',
+        'arthur',
+        'aaron',
+        'gordon',
+        'rishi',
+        'x-iom',
+        'x-iog',
+        'x-tpd',
+        'x-iob',
+      ];
+      const femaleNames = [
+        'female',
+        'samantha',
+        'zira',
+        'karen',
+        'moira',
+        'tessa',
+        'fiona',
+        'veena',
+        'siri',
+        'x-sfg',
+        'x-tpf',
+        'x-iob-female',
+      ];
+      Map<String, String>? best;
+      var bestScore = -1;
+      for (final voice in voices) {
+        final locale = voice['locale']!.toLowerCase().replaceAll('_', '-');
+        if (!locale.startsWith('en')) continue;
+        final name = voice['name']!.toLowerCase();
+        if (femaleNames.any(name.contains)) continue;
+        var score = locale.startsWith('en-us') ? 2 : 1;
+        if (maleNames.any(name.contains)) score += 10;
+        if (score > bestScore) {
+          bestScore = score;
+          best = voice;
+        }
+      }
+      debugPrint(
+        'LinkUp AI voices: ${voices.map((v) => '${v['name']}/${v['locale']}').join(', ')}',
+      );
+      if (best != null && bestScore >= 10) {
+        _maleVoice = best;
+        await _tts.setVoice(best);
+        await _tts.setPitch(0.8);
+        _maleVoiceReady = true;
+        debugPrint('LinkUp AI male voice: ${best['name']}');
+        return;
+      }
+    } catch (_) {
+      // Voice list unavailable; pitch fallback below still applies.
+    }
+    // No male English voice found on this phone: lower the pitch
+    // a lot so the voice does not sound female, retry next call.
+    await _tts.setPitch(0.6);
+  }
+
+  Future<void> _speakReply(String text, {int? session}) async {
+    final callSession = session ?? _callSession;
+    bool callAlive() => _voiceCall && callSession == _callSession && mounted;
     final spoken = text
         .split('Sources:')
         .first
         .replaceAll(RegExp(r'[*#`>]'), '')
         .replaceAll(RegExp(r'\[([^\]]+)\]\([^)]+\)'), r'$1')
         .trim();
-    if (spoken.isEmpty || !_voiceCall) return;
-    final bengali = RegExp(r'[\u0980-\u09FF]').hasMatch(spoken);
-    await _tts.setLanguage(bengali ? 'bn-BD' : 'en-US');
+    if (spoken.isEmpty || !callAlive()) {
+      if (callAlive()) _scheduleRelisten();
+      return;
+    }
+    // Voice call is English only: English greeting, English speech
+    // recognition, English AI reply and English TTS voice.
+    _relistenTimer?.cancel();
+    _silenceTimer?.cancel();
+    _emptyListenRestarts = 0;
+    if (_listening || _speech.isListening) {
+      if (mounted) setState(() => _listening = false);
+      await _speech.stop();
+    }
+    await _useMaleVoice();
     await _tts.setSpeechRate(0.5);
+    await _tts.setVolume(1);
+    await _tts.setPitch(_maleVoiceReady ? 0.8 : 0.6);
     await _tts.awaitSpeakCompletion(true);
-    if (mounted) setState(() => _speaking = true);
+    if (mounted) {
+      setState(() {
+        _speaking = true;
+        _mouthOpen = 0.6;
+      });
+    }
     try {
-      await _tts.speak(spoken);
+      // Android TTS drops very long single utterances; speak the
+      // answer in sentence-sized chunks instead.
+      for (final chunk in _speechChunks(spoken)) {
+        if (!callAlive()) break;
+        var result = await _tts.speak(chunk);
+        if (result == 0) {
+          // Engine was not ready; reset it once and retry the chunk.
+          await _tts.stop();
+          _maleVoiceReady = false;
+          _maleVoice = null;
+          await _useMaleVoice();
+          await _tts.awaitSpeakCompletion(true);
+          result = await _tts.speak(chunk);
+        }
+      }
+    } catch (_) {
+      // The reply text is already on screen; keep the call alive.
     } finally {
-      if (mounted) setState(() => _speaking = false);
+      if (mounted) {
+        setState(() {
+          _speaking = false;
+          _mouthOpen = 0;
+        });
+      }
     }
-    // Voice call continues: listen again after the reply, unless
-    // muted or the call was ended while speaking. The short wait
-    // lets _sendMessage finish clearing its busy flag.
-    if (_voiceCall && !_muted && mounted) {
-      unawaited(
-        Future<void>.delayed(const Duration(milliseconds: 400), () async {
-          if (_voiceCall && !_muted && mounted) await _listenOnce();
-        }),
-      );
+    if (callAlive()) _scheduleRelisten();
+  }
+
+  List<String> _speechChunks(String text) {
+    final sentences = text
+        .split(RegExp(r'(?<=[.!?\u0964])\s+'))
+        .map((part) => part.trim())
+        .where((part) => part.isNotEmpty);
+    final chunks = <String>[];
+    var current = '';
+    for (final sentence in sentences) {
+      if (sentence.length > 450) {
+        if (current.isNotEmpty) chunks.add(current);
+        current = '';
+        var rest = sentence;
+        while (rest.length > 450) {
+          var cut = rest.lastIndexOf(' ', 450);
+          if (cut < 100) cut = 450;
+          chunks.add(rest.substring(0, cut).trim());
+          rest = rest.substring(cut).trim();
+        }
+        if (rest.isNotEmpty) current = rest;
+      } else if (current.isEmpty) {
+        current = sentence;
+      } else if (current.length + sentence.length + 1 <= 450) {
+        current = '$current $sentence';
+      } else {
+        chunks.add(current);
+        current = sentence;
+      }
     }
+    if (current.isNotEmpty) chunks.add(current);
+    return chunks.isEmpty ? [text] : chunks;
   }
 
   Future<void> _sendMessage({bool fromVoice = false}) async {
+    final callSession = _callSession;
     final message = _chatInput.text.trim();
     if (message.isEmpty || _sendingMessage) return;
     setState(() {
@@ -321,12 +653,24 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
       // video generates it right here instead of opening another screen.
       final intent = _detectIntent(message);
       if (intent != _AiIntent.text) {
-        await _generateInChat(intent, message);
-        if (fromVoice) {
+        // Tell the user by voice what is happening, while the
+        // generation runs in parallel.
+        final generating = _generateInChat(intent, message);
+        if (fromVoice && _voiceCall && callSession == _callSession) {
+          await _speakReply(
+            intent == _AiIntent.image
+                ? 'Creating your image. Please wait a moment.'
+                : 'Creating your video. This may take a little while.',
+            session: callSession,
+          );
+        }
+        await generating;
+        if (fromVoice && _voiceCall && callSession == _callSession) {
           await _speakReply(
             intent == _AiIntent.image
                 ? 'Here is your image.'
                 : 'Here is your video.',
+            session: callSession,
           );
         }
         return;
@@ -337,7 +681,8 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
       // are needed. The app only shows the searching label; it no
       // longer searches separately (that double-searched and, when
       // it failed silently, left the model refusing current facts).
-      if (_wantsWebSearch(message)) {
+      final searching = _wantsWebSearch(message);
+      if (searching) {
         setState(() => _pendingLabel = 'Searching the web...');
       }
       final recent = _chat.length <= 24
@@ -351,26 +696,60 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
             final text = entry.text.toLowerCase();
             return !text.contains('returned an empty response') &&
                 !text.contains('temporarily unavailable') &&
+                !text.startsWith('sorry,') &&
+                !text.contains('no internet connection') &&
+                !text.contains('busy right now') &&
                 !text.contains('cannot perform live web searches') &&
                 !text.contains('not in the linkup app guide') &&
                 !text.contains("don't have the current");
           })
           .map((entry) => {'role': entry.role, 'content': entry.text})
           .toList();
+      if (fromVoice && requestMessages.isNotEmpty) {
+        final last = requestMessages.last;
+        requestMessages[requestMessages.length - 1] = {
+          'role': last['role']!,
+          'content':
+              '${last['content']}\n\n'
+              '[Voice call: reply in English only, in a short, '
+              'natural spoken style. No headings, lists or links.]',
+        };
+      }
       // No star formatting in answers, even if the model slips.
       // Sources, when the server searched, arrive inside reply.
-      final reply = (await _aiService.chat(requestMessages))
+      // Ask the backend and, in parallel, tell the user by voice
+      // that LinkUp AI is looking into it.
+      final replyFuture = _aiService.chat(requestMessages);
+      if (fromVoice && _voiceCall && callSession == _callSession) {
+        await _speakReply(
+          searching
+              ? 'Let me search for that and get back to you.'
+              : 'Let me think about that for a moment.',
+          session: callSession,
+        );
+      }
+      final reply = (await replyFuture)
           .replaceAll('**', '')
           .replaceAll(RegExp(r'^\s*\*\s+', multiLine: true), '- ');
       if (!mounted) return;
       setState(() => _chat.add(_ChatEntry(role: 'assistant', text: reply)));
       await _persistMemory();
-      if (fromVoice) await _speakReply(reply);
+      if (fromVoice && _voiceCall && callSession == _callSession) {
+        await _speakReply(reply, session: callSession);
+      }
     } catch (error) {
       if (!mounted) return;
-      final message = error.toString();
+      // Friendly, formatted message only: no raw exception text,
+      // provider names, or HTTP log lines in the chat.
+      final message = 'Sorry, ${LinkUpApiException.friendlyMessage(error)}';
       setState(() => _chat.add(_ChatEntry(role: 'assistant', text: message)));
       await _persistMemory();
+      if (fromVoice && _voiceCall && callSession == _callSession) {
+        await _speakReply(
+          'Sorry, I could not get an answer. Please say it again.',
+          session: callSession,
+        );
+      }
     } finally {
       if (mounted) {
         setState(() {
@@ -465,10 +844,15 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
       'করে দেন',
       'আঁকো',
       'banaw',
+      'banao',
       'baniye',
       'toiri',
       'kore de',
       'kore dao',
+      'koro',
+      'korun',
+      'dao',
+      'please',
     ];
     if (!createVerbs.any(lower.contains)) return _AiIntent.text;
     const videoWords = [
@@ -666,420 +1050,552 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
   @override
   Widget build(BuildContext context) {
     final connected = _aiService.isChatConfigured;
-    return Stack(
-      children: [
-        Scaffold(
-          backgroundColor: const Color(0xFF212121),
-          appBar: AppBar(
-            backgroundColor: const Color(0xFF212121),
-            foregroundColor: Colors.white,
-            title: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'LinkUp AI',
-                  style: GoogleFonts.poppins(fontWeight: FontWeight.w600),
-                ),
-                Row(
-                  children: [
-                    Icon(
-                      connected
-                          ? Icons.psychology_alt_rounded
-                          : Icons.wifi_off_rounded,
-                      color: connected
-                          ? const Color(0xFF10A37F)
-                          : Colors.amberAccent,
-                      size: 12,
-                    ),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        'Your Personal AI Assistant',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.poppins(
-                          color: connected
-                              ? Colors.white60
-                              : Colors.amberAccent,
-                          fontSize: 10,
-                          height: 1.1,
+    return MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.35,
+      child: Stack(
+        children: [
+          Scaffold(
+            backgroundColor: const Color(0xFF0A1A33),
+            appBar: AppBar(
+              backgroundColor: const Color(0xFF0A1A33),
+              foregroundColor: Colors.white,
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'LinkUp AI',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.poppins(fontWeight: FontWeight.w600),
+                  ),
+                  Row(
+                    children: [
+                      Icon(
+                        connected
+                            ? Icons.psychology_alt_rounded
+                            : Icons.wifi_off_rounded,
+                        color: connected
+                            ? const Color(0xFF10A37F)
+                            : Colors.amberAccent,
+                        size: 12,
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          'Your Personal AI Assistant',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.poppins(
+                            color: connected
+                                ? Colors.white60
+                                : Colors.amberAccent,
+                            fontSize: 10,
+                            height: 1.1,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
+                ],
+              ),
+              actions: [
+                IconButton(
+                  tooltip: 'Voice call with LinkUp AI',
+                  onPressed: _sendingMessage ? null : _toggleVoice,
+                  icon: const Icon(Icons.call_rounded),
+                ),
+                IconButton(
+                  tooltip: 'New chat',
+                  onPressed: _sendingMessage ? null : () => _newChat(),
+                  icon: const Icon(Icons.add_comment_outlined),
                 ),
               ],
             ),
-            actions: [
-              IconButton(
-                tooltip: 'Voice call with LinkUp AI',
-                onPressed: _sendingMessage ? null : _toggleVoice,
-                icon: const Icon(Icons.call_rounded),
-              ),
-              IconButton(
-                tooltip: 'New chat',
-                onPressed: _sendingMessage ? null : () => _newChat(),
-                icon: const Icon(Icons.add_comment_outlined),
-              ),
-            ],
-          ),
-          body: Column(
-            children: [
-              if (!connected)
-                Container(
-                  width: double.infinity,
-                  margin: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF332B1D),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: const Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        Icons.info_outline_rounded,
-                        color: Colors.amberAccent,
-                        size: 18,
-                      ),
-                      SizedBox(width: 9),
-                      Expanded(
-                        child: Text(
-                          'Sign in to use LinkUp AI and its generation tools.',
-                          style: TextStyle(
-                            color: Colors.white70,
-                            fontSize: 12,
-                            height: 1.4,
+            body: Column(
+              children: [
+                if (!connected)
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF332B1D),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: const Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.info_outline_rounded,
+                          color: Colors.amberAccent,
+                          size: 18,
+                        ),
+                        SizedBox(width: 9),
+                        Expanded(
+                          child: Text(
+                            'Sign in to use LinkUp AI and its generation tools.',
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                              height: 1.4,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
+                Expanded(
+                  child: _chat.isEmpty ? _buildWelcome() : _buildConversation(),
                 ),
-              Expanded(
-                child: _chat.isEmpty ? _buildWelcome() : _buildConversation(),
-              ),
-              SafeArea(
-                top: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          IconButton(
-                            tooltip: 'Voice call with LinkUp AI',
-                            // Web search is automatic in every reply.
-                            // This mic is free voice chat: phone speech
-                            // recognition in, phone voice out.
-                            onPressed: _sendingMessage ? null : _toggleVoice,
-                            style: IconButton.styleFrom(
-                              foregroundColor: _listening
-                                  ? Colors.white
-                                  : Colors.white70,
-                              backgroundColor: _listening
-                                  ? const Color(0xFFB91C1C)
-                                  : const Color(0xFF303030),
-                            ),
-                            icon: const Icon(Icons.call_rounded),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TextField(
-                              controller: _chatInput,
-                              minLines: 1,
-                              maxLines: 5,
-                              textInputAction: TextInputAction.send,
-                              onSubmitted: (_) => _sendMessage(),
-                              style: const TextStyle(color: Colors.white),
-                              decoration: _inputDecoration(
-                                _listening
-                                    ? 'Listening... speak now'
-                                    : 'Message, or tap call to talk',
+                SafeArea(
+                  top: false,
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 820),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(6),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF0F2142),
+                                borderRadius: BorderRadius.circular(30),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.10),
+                                ),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.35),
+                                    blurRadius: 18,
+                                    offset: const Offset(0, 6),
+                                  ),
+                                ],
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  IconButton(
+                                    tooltip: 'Voice call with LinkUp AI',
+                                    // Web search is automatic in every reply.
+                                    // This mic is free voice chat: phone speech
+                                    // recognition in, phone voice out.
+                                    onPressed: _sendingMessage
+                                        ? null
+                                        : _toggleVoice,
+                                    style: IconButton.styleFrom(
+                                      foregroundColor: _listening
+                                          ? Colors.white
+                                          : Colors.white70,
+                                      backgroundColor: _listening
+                                          ? const Color(0xFFB91C1C)
+                                          : const Color(0xFF10A37F),
+                                    ),
+                                    icon: const Icon(Icons.call_rounded),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _chatInput,
+                                      minLines: 1,
+                                      maxLines: 5,
+                                      textInputAction: TextInputAction.send,
+                                      onSubmitted: (_) => _sendMessage(),
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                      ),
+                                      decoration: _inputDecoration(
+                                        _listening
+                                            ? 'Listening... speak now'
+                                            : 'Message, or tap call to talk',
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  IconButton.filled(
+                                    onPressed: _sendingMessage
+                                        ? null
+                                        : _sendMessage,
+                                    style: IconButton.styleFrom(
+                                      backgroundColor: const Color(0xFF10A37F),
+                                      foregroundColor: Colors.white,
+                                    ),
+                                    icon: _sendingMessage
+                                        ? const SizedBox(
+                                            width: 20,
+                                            height: 20,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                              color: Colors.white,
+                                            ),
+                                          )
+                                        : const Icon(
+                                            Icons.arrow_upward_rounded,
+                                          ),
+                                  ),
+                                ],
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          IconButton.filled(
-                            onPressed: _sendingMessage ? null : _sendMessage,
-                            style: IconButton.styleFrom(
-                              backgroundColor: const Color(0xFF10A37F),
-                              foregroundColor: Colors.white,
-                            ),
-                            icon: _sendingMessage
-                                ? const SizedBox(
-                                    width: 20,
-                                    height: 20,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Colors.white,
-                                    ),
-                                  )
-                                : const Icon(Icons.arrow_upward_rounded),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
-                    ],
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-        // Muse-like full-screen call screen over the chat.
-        if (_voiceCall) Positioned.fill(child: _buildCallScreen()),
-      ],
+          // Muse-style call popup over the chat.
+          if (_voiceCall) Positioned.fill(child: _buildCallScreen()),
+        ],
+      ),
     );
   }
 
   /// Muse-like voice call screen: avatar with a soft pulse,
   /// live status and transcript, mute/unmute and end call.
+  String _lastUserText() {
+    for (final entry in _chat.reversed) {
+      if (entry.role == 'user') return entry.text;
+    }
+    return _chatInput.text.trim();
+  }
+
   Widget _buildCallScreen() {
     final status = _speaking
         ? 'Speaking...'
         : _muted
         ? 'Muted'
+        : _listenPaused
+        ? 'Microphone paused - tap Talk'
         : _sendingMessage
         ? _pendingLabel
         : _listening
         ? 'Listening... speak now'
         : 'Connecting...';
     final heard = _chatInput.text.trim();
-    String? lastReply;
-    for (final entry in _chat.reversed) {
-      if (entry.role == 'assistant') {
-        lastReply = entry.text.split('Sources:').first.trim();
-        break;
-      }
-    }
-    final transcript = heard.isNotEmpty
-        ? heard
-        : (_callGreeting ??
-              (lastReply == null || lastReply.isEmpty
-                  ? 'Say something, LinkUp AI will reply by voice.'
-                  : lastReply));
-    // Responsive: small phones, landscape and large system font
-    // must never overflow. The middle scrolls, controls stay
-    // pinned at the bottom, and the avatar shrinks on short
-    // screens.
-    final screenSize = MediaQuery.sizeOf(context);
-    final compact = screenSize.height < 640;
-    final avatarSize = (screenSize.height * 0.20).clamp(96.0, 140.0);
-    final active = !_muted && (_listening || _speaking);
     final ringColor = _muted
         ? Colors.white38
         : _speaking
         ? const Color(0xFF7DD3FC)
         : const Color(0xFF10A37F);
-    return Container(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0xFF0B3B32), Color(0xFF161616), Color(0xFF212121)],
-        ),
-      ),
-      child: SafeArea(
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(24, 16, 24, compact ? 16 : 28),
-          child: Column(
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      color: _muted
-                          ? Colors.redAccent
-                          : const Color(0xFF10A37F),
-                      shape: BoxShape.circle,
-                    ),
+    // Last few question/answer turns, shown inside the popup.
+    final turns = _chat.length <= 6 ? _chat : _chat.sublist(_chat.length - 6);
+    // Muse-style call popup: a floating panel over the LinkUp AI
+    // screen (the chat stays visible behind it), with the avatar,
+    // live status, question/answer transcript and call controls.
+    return Material(
+      color: Colors.transparent,
+      child: DefaultTextStyle(
+        style: const TextStyle(decoration: TextDecoration.none),
+        child: Stack(
+          children: [
+            // Dim the chat behind the popup; tapping outside does
+            // not end the call (End call button does).
+            Positioned.fill(
+              child: ColoredBox(color: Colors.black.withValues(alpha: 0.45)),
+            ),
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: SafeArea(
+                top: false,
+                child: Container(
+                  margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                  constraints: BoxConstraints(
+                    maxWidth: 560,
+                    maxHeight: MediaQuery.sizeOf(context).height * 0.86,
                   ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Voice call  -  $_callDurationLabel',
-                    style: GoogleFonts.poppins(
-                      color: Colors.white70,
-                      fontSize: 13,
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Color(0xFF0B2A52),
+                        Color(0xFF0A1A33),
+                        Color(0xFF071224),
+                      ],
                     ),
-                  ),
-                ],
-              ),
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (context, constraints) => SingleChildScrollView(
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        minHeight: constraints.maxHeight,
+                    borderRadius: BorderRadius.circular(32),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.12),
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.5),
+                        blurRadius: 30,
+                        offset: const Offset(0, 12),
                       ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          SizedBox(height: compact ? 8 : 20),
-                          AnimatedBuilder(
-                            animation: _pulseController,
-                            builder: (context, child) {
-                              final pulse = active
-                                  ? _pulseController.value
-                                  : 0.0;
-                              return Stack(
-                                alignment: Alignment.center,
-                                children: [
-                                  Container(
-                                    width: avatarSize + 56 + 14 * pulse,
-                                    height: avatarSize + 56 + 14 * pulse,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: ringColor.withValues(
-                                          alpha: 0.18 + 0.22 * pulse,
-                                        ),
-                                        width: 2,
-                                      ),
-                                    ),
-                                  ),
-                                  Container(
-                                    width: avatarSize + 28 + 8 * pulse,
-                                    height: avatarSize + 28 + 8 * pulse,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: ringColor.withValues(
-                                        alpha: 0.10 + 0.10 * pulse,
-                                      ),
-                                    ),
-                                  ),
-                                  child!,
-                                ],
-                              );
-                            },
-                            child: Stack(
-                              children: [
-                                ClipOval(
-                                  child: Image.asset(
-                                    'assets/icon.png',
-                                    width: avatarSize,
-                                    height: avatarSize,
-                                    fit: BoxFit.cover,
-                                    errorBuilder:
-                                        (context, error, stackTrace) =>
-                                            Container(
-                                              width: avatarSize,
-                                              height: avatarSize,
-                                              color: const Color(0xFF123D35),
-                                              child: const Icon(
-                                                Icons.psychology_alt_rounded,
-                                                color: Color(0xFF5CE0B5),
-                                                size: 64,
-                                              ),
-                                            ),
+                    ],
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 18),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 44,
+                          height: 5,
+                          decoration: BoxDecoration(
+                            color: Colors.white24,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        Row(
+                          children: [
+                            AnimatedBuilder(
+                              animation: _mouthController,
+                              builder: (context, _) => Container(
+                                padding: const EdgeInsets.all(3),
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: ringColor,
+                                    width: 2.5,
                                   ),
                                 ),
-                                if (_muted)
-                                  Positioned(
-                                    right: 2,
-                                    bottom: 2,
-                                    child: Container(
-                                      width: 38,
-                                      height: 38,
-                                      decoration: const BoxDecoration(
-                                        color: Color(0xFFE53935),
-                                        shape: BoxShape.circle,
-                                      ),
-                                      child: const Icon(
-                                        Icons.mic_off_rounded,
-                                        color: Colors.white,
-                                        size: 20,
-                                      ),
+                                child: _LipSyncAvatar(
+                                  size: MediaQuery.sizeOf(context).height < 620
+                                      ? 54
+                                      : 72,
+                                  speaking: _speaking,
+                                  listening: _listening && !_muted,
+                                  muted: _muted,
+                                  mouthOpen: _speaking
+                                      ? (_mouthOpen *
+                                            (0.35 +
+                                                0.65 * _mouthController.value))
+                                      : 0,
+                                  blink: _pulseController.value > 0.96,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'LinkUp AI',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.poppins(
+                                      color: Colors.white,
+                                      fontSize: 20,
+                                      fontWeight: FontWeight.w600,
                                     ),
                                   ),
-                              ],
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '$status  ·  $_callDurationLabel',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.poppins(
+                                      color: _muted
+                                          ? Colors.redAccent
+                                          : Colors.white70,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  AnimatedBuilder(
+                                    animation: _mouthController,
+                                    builder: (context, _) {
+                                      final level = _speaking
+                                          ? (0.25 + 0.75 * _mouthOpen)
+                                          : _listening && !_muted
+                                          ? (0.2 + 0.5 * _pulseController.value)
+                                          : 0.08;
+                                      const factors = [
+                                        0.4,
+                                        0.7,
+                                        1.0,
+                                        0.8,
+                                        0.55,
+                                        0.9,
+                                        0.65,
+                                        1.0,
+                                        0.75,
+                                        0.45,
+                                      ];
+                                      return Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.center,
+                                        children: [
+                                          for (final factor in factors)
+                                            Container(
+                                              width: 4,
+                                              height:
+                                                  5 +
+                                                  20 *
+                                                      level *
+                                                      factor *
+                                                      (0.5 +
+                                                          0.5 *
+                                                              _mouthController
+                                                                  .value),
+                                              margin:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 2,
+                                                  ),
+                                              decoration: BoxDecoration(
+                                                color: _muted
+                                                    ? Colors.white24
+                                                    : ringColor,
+                                                borderRadius:
+                                                    BorderRadius.circular(999),
+                                              ),
+                                            ),
+                                        ],
+                                      );
+                                    },
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                          SizedBox(height: compact ? 14 : 24),
-                          Text(
-                            'LinkUp AI',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: GoogleFonts.poppins(
-                              color: Colors.white,
-                              fontSize: 26,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            status,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: GoogleFonts.poppins(
-                              color: _muted ? Colors.redAccent : Colors.white70,
-                              fontSize: 14,
-                            ),
-                          ),
-                          SizedBox(height: compact ? 12 : 22),
-                          Container(
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        // Question / answer transcript inside the popup.
+                        Flexible(
+                          child: Container(
                             width: double.infinity,
-                            constraints: BoxConstraints(
-                              minHeight: compact ? 56 : 76,
-                            ),
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 14,
+                              horizontal: 14,
+                              vertical: 12,
                             ),
                             decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.07),
+                              color: const Color(
+                                0xFF0F2142,
+                              ).withValues(alpha: 0.85),
                               borderRadius: BorderRadius.circular(18),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.10),
+                              ),
                             ),
-                            child: Text(
-                              transcript,
-                              textAlign: TextAlign.center,
-                              maxLines: compact ? 2 : 3,
-                              overflow: TextOverflow.ellipsis,
-                              style: GoogleFonts.poppins(
-                                color: Colors.white70,
-                                fontSize: 13,
-                                height: 1.45,
+                            child: SingleChildScrollView(
+                              reverse: true,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (_callGreeting != null)
+                                    _callTurn(
+                                      'LinkUp AI',
+                                      _callGreeting!,
+                                      isUser: false,
+                                    ),
+                                  for (final entry in turns)
+                                    _callTurn(
+                                      entry.role == 'user'
+                                          ? 'You'
+                                          : 'LinkUp AI',
+                                      entry.imagePath != null
+                                          ? 'Here is your image.'
+                                          : entry.videoPath != null
+                                          ? 'Here is your video.'
+                                          : entry.text
+                                                .split('Sources:')
+                                                .first
+                                                .trim(),
+                                      isUser: entry.role == 'user',
+                                    ),
+                                  if (heard.isNotEmpty)
+                                    _callTurn('You', heard, isUser: true),
+                                  if (_sendingMessage)
+                                    _callTurn(
+                                      'LinkUp AI',
+                                      _pendingLabel,
+                                      isUser: false,
+                                    ),
+                                  if (turns.isEmpty &&
+                                      _callGreeting == null &&
+                                      heard.isEmpty &&
+                                      !_sendingMessage)
+                                    Text(
+                                      'Say something, LinkUp AI will reply by voice.',
+                                      style: GoogleFonts.poppins(
+                                        color: Colors.white60,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                ],
                               ),
                             ),
                           ),
-                          SizedBox(height: compact ? 8 : 20),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(height: 16),
+                        Wrap(
+                          alignment: WrapAlignment.center,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 18,
+                          runSpacing: 8,
+                          children: [
+                            _callControlButton(
+                              icon: _muted
+                                  ? Icons.mic_off_rounded
+                                  : Icons.mic_rounded,
+                              label: _muted
+                                  ? 'Unmute'
+                                  : _listenPaused
+                                  ? 'Talk'
+                                  : 'Mute',
+                              background: _muted || _listenPaused
+                                  ? Colors.white
+                                  : Colors.white.withValues(alpha: 0.14),
+                              foreground: _muted || _listenPaused
+                                  ? Colors.black
+                                  : Colors.white,
+                              size: 56,
+                              onPressed: _toggleMute,
+                            ),
+                            _callControlButton(
+                              icon: Icons.call_end_rounded,
+                              label: 'End call',
+                              background: const Color(0xFFE53935),
+                              foreground: Colors.white,
+                              size: 64,
+                              onPressed: _endVoiceCall,
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  _callControlButton(
-                    icon: _muted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                    label: _muted ? 'Unmute' : 'Mute',
-                    background: _muted
-                        ? Colors.white
-                        : Colors.white.withValues(alpha: 0.14),
-                    foreground: _muted ? Colors.black : Colors.white,
-                    size: compact ? 56 : 64,
-                    onPressed: _toggleMute,
-                  ),
-                  SizedBox(width: compact ? 24 : 36),
-                  _callControlButton(
-                    icon: Icons.call_end_rounded,
-                    label: 'End call',
-                    background: const Color(0xFFE53935),
-                    foreground: Colors.white,
-                    size: compact ? 64 : 72,
-                    onPressed: _endVoiceCall,
-                  ),
-                ],
-              ),
-            ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _callTurn(String who, String text, {required bool isUser}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: RichText(
+        text: TextSpan(
+          style: GoogleFonts.poppins(
+            color: Colors.white70,
+            fontSize: 13,
+            height: 1.45,
           ),
+          children: [
+            TextSpan(
+              text: '$who: ',
+              style: GoogleFonts.poppins(
+                color: isUser
+                    ? const Color(0xFF7DD3FC)
+                    : const Color(0xFF34D399),
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            TextSpan(text: text),
+          ],
         ),
       ),
     );
@@ -1093,39 +1609,58 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
     required VoidCallback onPressed,
     double size = 64,
   }) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Material(
-          color: background,
-          shape: const CircleBorder(),
-          child: InkWell(
-            customBorder: const CircleBorder(),
-            onTap: onPressed,
-            child: SizedBox(
-              width: size,
-              height: size,
-              child: Icon(icon, color: foreground, size: 28),
+    // The whole control (circle + label) is one tap target, so
+    // End call responds even if the tap lands beside the circle.
+    return Semantics(
+      button: true,
+      label: label,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(24),
+          onTap: onPressed,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: size,
+                  height: size,
+                  decoration: BoxDecoration(
+                    color: background,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(icon, color: foreground, size: 28),
+                ),
+                const SizedBox(height: 8),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    style: GoogleFonts.poppins(
+                      color: Colors.white70,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
-        const SizedBox(height: 8),
-        Text(
-          label,
-          style: GoogleFonts.poppins(color: Colors.white70, fontSize: 12),
-        ),
-      ],
+      ),
     );
   }
 
   Widget _buildWelcome() {
     final suggestions = <MapEntry<String, IconData>>[
       const MapEntry(
-        'একটা ছবি generate করে দাও: sunset over a river',
+        'Generate an image: sunset over a river',
         Icons.image_outlined,
       ),
       const MapEntry(
-        'একটা video বানিয়ে দাও: a city street at sunset',
+        'Make a video: a city street at sunset',
         Icons.movie_creation_outlined,
       ),
       const MapEntry('Write a status caption', Icons.edit_note_rounded),
@@ -1135,94 +1670,97 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
       ),
     ];
     return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(22, 24, 22, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 58,
-              height: 58,
-              decoration: BoxDecoration(
-                color: const Color(0xFF123D35),
-                borderRadius: BorderRadius.circular(20),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(22, 24, 22, 28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 58,
+                height: 58,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF123D35),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: const Icon(
+                  Icons.psychology_alt_rounded,
+                  color: Color(0xFF5CE0B5),
+                  size: 30,
+                ),
               ),
-              child: const Icon(
-                Icons.psychology_alt_rounded,
-                color: Color(0xFF5CE0B5),
-                size: 30,
+              const SizedBox(height: 18),
+              Text(
+                'What can I help with?',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.poppins(
+                  color: Colors.white,
+                  fontSize: 22,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-            ),
-            const SizedBox(height: 18),
-            Text(
-              'What can I help with?',
-              textAlign: TextAlign.center,
-              style: GoogleFonts.poppins(
-                color: Colors.white,
-                fontSize: 22,
-                fontWeight: FontWeight.w600,
+              const SizedBox(height: 7),
+              Text(
+                'Chat, web search, image, video and voice — all in this '
+                'one chat. Just ask, or tap call and talk.',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.poppins(color: Colors.white60, fontSize: 13),
               ),
-            ),
-            const SizedBox(height: 7),
-            Text(
-              'Chat, web search, image, video and voice — all in this '
-              'one chat. Just ask, or tap call and talk.',
-              textAlign: TextAlign.center,
-              style: GoogleFonts.poppins(color: Colors.white60, fontSize: 13),
-            ),
-            const SizedBox(height: 5),
-            Text(
-              'Conversation memory is saved on this device.',
-              textAlign: TextAlign.center,
-              style: GoogleFonts.poppins(color: Colors.white38, fontSize: 11),
-            ),
-            const SizedBox(height: 22),
-            for (final item in suggestions)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 9),
-                child: Material(
-                  color: const Color(0xFF2B2B2B),
-                  borderRadius: BorderRadius.circular(14),
-                  child: InkWell(
+              const SizedBox(height: 5),
+              Text(
+                'Conversation memory is saved on this device.',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.poppins(color: Colors.white38, fontSize: 11),
+              ),
+              const SizedBox(height: 22),
+              for (final item in suggestions)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 9),
+                  child: Material(
+                    color: const Color(0xFF16294D),
                     borderRadius: BorderRadius.circular(14),
-                    onTap: () {
-                      _chatInput.text = item.key;
-                      _sendMessage();
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 13,
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            item.value,
-                            color: const Color(0xFF8BD9C0),
-                            size: 19,
-                          ),
-                          const SizedBox(width: 11),
-                          Expanded(
-                            child: Text(
-                              item.key,
-                              style: const TextStyle(
-                                color: Colors.white70,
-                                fontSize: 13,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () {
+                        _chatInput.text = item.key;
+                        _sendMessage();
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 13,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              item.value,
+                              color: const Color(0xFF8BD9C0),
+                              size: 19,
+                            ),
+                            const SizedBox(width: 11),
+                            Expanded(
+                              child: Text(
+                                item.key,
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 13,
+                                ),
                               ),
                             ),
-                          ),
-                          const Icon(
-                            Icons.arrow_forward_rounded,
-                            color: Colors.white38,
-                            size: 17,
-                          ),
-                        ],
+                            const Icon(
+                              Icons.arrow_forward_rounded,
+                              color: Colors.white38,
+                              size: 17,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -1230,7 +1768,12 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
 
   Widget _buildConversation() => ListView.builder(
     controller: _chatScrollController,
-    padding: const EdgeInsets.fromLTRB(16, 20, 16, 18),
+    padding: EdgeInsets.fromLTRB(
+      MediaQuery.sizeOf(context).width > 700 ? 48 : 16,
+      20,
+      MediaQuery.sizeOf(context).width > 700 ? 48 : 16,
+      18,
+    ),
     itemCount: _chat.length + (_sendingMessage ? 1 : 0),
     itemBuilder: (context, index) {
       if (index == _chat.length) {
@@ -1257,13 +1800,59 @@ class _LinkUpAIViewState extends State<LinkUpAIView>
     hintText: hint,
     hintStyle: const TextStyle(color: Colors.white38),
     filled: true,
-    fillColor: const Color(0xFF303030),
+    fillColor: Colors.transparent,
     contentPadding: const EdgeInsets.all(14),
     border: OutlineInputBorder(
       borderRadius: BorderRadius.circular(24),
       borderSide: BorderSide.none,
     ),
   );
+}
+
+/// Human avatar for the voice call. Two aligned frames of the
+/// same person (mouth closed / mouth open) are crossfaded by
+/// [mouthOpen], which follows the TTS word progress, so the lips
+/// move in time with the spoken reply.
+class _LipSyncAvatar extends StatelessWidget {
+  const _LipSyncAvatar({
+    required this.size,
+    required this.speaking,
+    required this.listening,
+    required this.muted,
+    required this.mouthOpen,
+    required this.blink,
+  });
+
+  final double size;
+  final bool speaking;
+  final bool listening;
+  final bool muted;
+  final double mouthOpen;
+  final bool blink;
+
+  @override
+  Widget build(BuildContext context) {
+    final open = speaking ? mouthOpen.clamp(0.0, 1.0).toDouble() : 0.0;
+    return ClipOval(
+      child: SizedBox.square(
+        dimension: size,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Image.asset('assets/ai_avatar_closed.png', fit: BoxFit.cover),
+            Opacity(
+              opacity: open,
+              child: Image.asset(
+                'assets/ai_avatar_open.png',
+                fit: BoxFit.cover,
+              ),
+            ),
+            if (muted) const ColoredBox(color: Color(0x33000000)),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _ChatEntry {
@@ -1337,7 +1926,7 @@ class _ChatBubble extends StatelessWidget {
       'Copied',
       'Message copied to clipboard.',
       snackPosition: SnackPosition.BOTTOM,
-      backgroundColor: const Color(0xFF303030),
+      backgroundColor: const Color(0xFF16294D),
       colorText: Colors.white,
       margin: const EdgeInsets.all(16),
       duration: const Duration(seconds: 2),
@@ -1359,7 +1948,7 @@ class _ChatBubble extends StatelessWidget {
           margin: const EdgeInsets.only(bottom: 16),
           padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
           decoration: BoxDecoration(
-            color: const Color(0xFF303030),
+            color: const Color(0xFF16294D),
             borderRadius: BorderRadius.circular(20),
           ),
           child: Text(
@@ -1516,7 +2105,7 @@ class _InlineVideoPlayerState extends State<_InlineVideoPlayer> {
         height: 220,
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: const Color(0xFF303030),
+          color: const Color(0xFF16294D),
           borderRadius: BorderRadius.circular(16),
         ),
         child: const CircularProgressIndicator(color: Color(0xFF9B86FF)),
@@ -1537,9 +2126,16 @@ class _InlineVideoPlayerState extends State<_InlineVideoPlayer> {
         child: Stack(
           alignment: Alignment.center,
           children: [
-            AspectRatio(
-              aspectRatio: controller.value.aspectRatio,
-              child: VideoPlayer(controller),
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(context).height * 0.55,
+              ),
+              child: AspectRatio(
+                aspectRatio: controller.value.aspectRatio <= 0
+                    ? 16 / 9
+                    : controller.value.aspectRatio,
+                child: VideoPlayer(controller),
+              ),
             ),
             if (!controller.value.isPlaying)
               Container(
@@ -1871,7 +2467,7 @@ class _InlineMarkdownState extends State<_InlineMarkdown> {
           style.copyWith(
             fontFamily: 'monospace',
             fontSize: (style.fontSize ?? 14) - 1,
-            backgroundColor: const Color(0xFF3B3B3B),
+            backgroundColor: const Color(0xFF1E3560),
           ),
         ),
       ];
@@ -1931,7 +2527,7 @@ class _CodeReplyBlock extends StatelessWidget {
       'Copied',
       'Code copied to clipboard.',
       snackPosition: SnackPosition.BOTTOM,
-      backgroundColor: const Color(0xFF303030),
+      backgroundColor: const Color(0xFF16294D),
       colorText: Colors.white,
       margin: const EdgeInsets.all(16),
       duration: const Duration(seconds: 2),
@@ -1943,7 +2539,7 @@ class _CodeReplyBlock extends StatelessWidget {
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
-        color: const Color(0xFF171717),
+        color: const Color(0xFF0F2142),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: Colors.white12),
       ),
@@ -2027,7 +2623,7 @@ class _ReplyTable extends StatelessWidget {
           border: TableBorder.all(color: Colors.white12),
           children: [
             TableRow(
-              decoration: const BoxDecoration(color: Color(0xFF303030)),
+              decoration: const BoxDecoration(color: Color(0xFF16294D)),
               children: [
                 for (final cell in header) _cell(cell, isHeader: true),
               ],

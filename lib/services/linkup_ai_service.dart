@@ -57,7 +57,9 @@ class LinkUpAIService {
     final result = await _post('/v1/ai/search', {'query': cleanedQuery});
     final rawResults = result['results'];
     if (rawResults is! List) {
-      throw const LinkUpAIException('Web search returned an unreadable response.');
+      throw const LinkUpAIException(
+        'Web search returned an unreadable response.',
+      );
     }
     final results = rawResults
         .whereType<Map>()
@@ -93,7 +95,9 @@ class LinkUpAIService {
     final jsonStart = reply.indexOf('{');
     final jsonEnd = reply.lastIndexOf('}');
     if (jsonStart < 0 || jsonEnd <= jsonStart) {
-      throw const LinkUpAIException('AI could not format the title and description. Try again.');
+      throw const LinkUpAIException(
+        'AI could not format the title and description. Try again.',
+      );
     }
     try {
       final decoded = jsonDecode(reply.substring(jsonStart, jsonEnd + 1));
@@ -107,7 +111,9 @@ class LinkUpAIService {
       if (title.isEmpty || description.isEmpty) throw const FormatException();
       return GeneratedVideoMetadata(title: title, description: description);
     } on FormatException {
-      throw const LinkUpAIException('AI could not format the title and description. Try again.');
+      throw const LinkUpAIException(
+        'AI could not format the title and description. Try again.',
+      );
     }
   }
 
@@ -147,7 +153,9 @@ class LinkUpAIService {
       return file;
     } catch (_) {
       if (await file.exists()) await file.delete();
-      throw const LinkUpAIException('Could not download the generated video. Try again.');
+      throw const LinkUpAIException(
+        'Could not download the generated video. Try again.',
+      );
     }
   }
 
@@ -211,7 +219,6 @@ class LinkUpAIService {
       throw const LinkUpAIException('The generated image could not be read.');
     }
   }
-
 }
 
 class TavilySearchResult {
@@ -240,7 +247,10 @@ class TavilySearchResult {
 }
 
 class GeneratedVideoMetadata {
-  const GeneratedVideoMetadata({required this.title, required this.description});
+  const GeneratedVideoMetadata({
+    required this.title,
+    required this.description,
+  });
 
   final String title;
   final String description;
@@ -269,14 +279,20 @@ class MagicHourVideoProject {
   factory MagicHourVideoProject.fromJson(Map<String, dynamic> json) {
     final id = json['id'];
     final status = json['status'];
-    if (id is! String || id.trim().isEmpty ||
-        status is! String || status.trim().isEmpty) {
-      throw const LinkUpAIException('LinkUp AI returned an invalid video project.');
+    if (id is! String ||
+        id.trim().isEmpty ||
+        status is! String ||
+        status.trim().isEmpty) {
+      throw const LinkUpAIException(
+        'LinkUp AI returned an invalid video project.',
+      );
     }
     return MagicHourVideoProject(
       id: id,
       status: status,
-      videoUrl: json['video_url'] is String ? json['video_url'] as String : null,
+      videoUrl: json['video_url'] is String
+          ? json['video_url'] as String
+          : null,
       error: json['error'] is String ? json['error'] as String : null,
       creditsCharged: json['credits_charged'] is int
           ? json['credits_charged'] as int

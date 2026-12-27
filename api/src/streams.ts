@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { adminClient, canPost, trimmed, uuid, type Api } from './shared.ts';
 import { iceServers } from './signaling.ts';
+import { dispatchNotification } from './notifications.ts';
 
 // Replaces Supabase Edge Functions:
 //   create-live-stream   -> POST /v1/live-streams
@@ -50,6 +51,12 @@ streams.post('/:id/activate', async (c) => {
   const id = c.req.param('id');
   if (!uuid.test(id)) return c.json({ error: 'Live stream ID is required' }, 400);
   const admin = adminClient(c.env);
+  const { data: before } = await admin
+    .from('live_streams')
+    .select('status')
+    .eq('id', id)
+    .eq('creator_id', c.var.user.id)
+    .maybeSingle();
   const { data, error } = await admin
     .from('live_streams')
     .update({ status: 'live' })
@@ -60,6 +67,19 @@ streams.post('/:id/activate', async (c) => {
     .maybeSingle();
   if (error) throw error;
   if (!data) return c.json({ error: 'Live stream was not found' }, 404);
+  // Notify followers once, when the stream first goes live.
+  // Re-activating an already-live stream must not notify again;
+  // the unique Inbox index also guards this.
+  if (before?.status === 'starting') {
+    try {
+      await dispatchNotification(c.env, c.var.user.id, {
+        type: 'live',
+        live_id: id,
+      });
+    } catch {
+      // The live itself must not fail because notification failed.
+    }
+  }
   return c.json({ live: true });
 });
 

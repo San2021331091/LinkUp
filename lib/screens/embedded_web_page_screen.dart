@@ -22,7 +22,8 @@ class _EmbeddedWebPageScreenState extends State<EmbeddedWebPageScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final validUrl = widget.url.hasAuthority &&
+    final validUrl =
+        widget.url.hasAuthority &&
         (widget.url.scheme == 'https' || widget.url.scheme == 'http');
 
     return Scaffold(
@@ -56,46 +57,45 @@ class _EmbeddedWebPageScreenState extends State<EmbeddedWebPageScreen> {
               message: 'This dashboard URL is invalid.',
             )
           : _loadError != null
-              ? _WebPageMessage(
-                  icon: Icons.wifi_off_rounded,
-                  message: _loadError!,
-                  onRetry: () {
-                    setState(() => _loadError = null);
-                    _controller?.reload();
-                  },
-                )
-              : InAppWebView(
-                  initialUrlRequest: URLRequest(
-                    url: WebUri(widget.url.toString()),
-                  ),
-                  initialSettings: InAppWebViewSettings(
-                    javaScriptEnabled: true,
-                    domStorageEnabled: true,
-                    thirdPartyCookiesEnabled: true,
-                  ),
-                  onWebViewCreated: (controller) => _controller = controller,
-                  onProgressChanged: (controller, progress) {
-                    if (mounted) setState(() => _progress = progress);
-                  },
-                  onLoadStart: (controller, url) {
-                    if (mounted) {
-                      setState(() {
-                        _loadError = null;
-                        _progress = 0;
-                      });
-                    }
-                  },
-                  onLoadStop: (controller, url) {
-                    if (mounted) setState(() => _progress = 100);
-                  },
-                  onReceivedError: (controller, request, error) {
-                    if (request.isForMainFrame == true && mounted) {
-                      setState(() {
-                        _loadError = 'Could not load this page. Check your connection and try again.';
-                      });
-                    }
-                  },
-                ),
+          ? _WebPageMessage(
+              icon: Icons.wifi_off_rounded,
+              message: _loadError!,
+              onRetry: () {
+                setState(() => _loadError = null);
+                _controller?.reload();
+              },
+            )
+          : InAppWebView(
+              initialUrlRequest: URLRequest(url: WebUri(widget.url.toString())),
+              initialSettings: InAppWebViewSettings(
+                javaScriptEnabled: true,
+                domStorageEnabled: true,
+                thirdPartyCookiesEnabled: true,
+              ),
+              onWebViewCreated: (controller) => _controller = controller,
+              onProgressChanged: (controller, progress) {
+                if (mounted) setState(() => _progress = progress);
+              },
+              onLoadStart: (controller, url) {
+                if (mounted) {
+                  setState(() {
+                    _loadError = null;
+                    _progress = 0;
+                  });
+                }
+              },
+              onLoadStop: (controller, url) {
+                if (mounted) setState(() => _progress = 100);
+              },
+              onReceivedError: (controller, request, error) {
+                if (request.isForMainFrame == true && mounted) {
+                  setState(() {
+                    _loadError =
+                        'Could not load this page. Check your connection and try again.';
+                  });
+                }
+              },
+            ),
     );
   }
 }

@@ -6,15 +6,19 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/controller/video_feed_controller.dart';
 import 'package:vibely/models/video.dart';
+import 'package:vibely/screens/live_stream_screen.dart';
 import 'package:vibely/screens/profile_screen.dart';
+import 'package:vibely/screens/status_screen.dart';
 import 'package:vibely/services/notification_inbox_service.dart';
 import 'package:vibely/widgets/follow_button.dart';
 
 class _InboxItem {
   final String id;
   final String actorId;
-  final String type; // like | comment | follow
+  final String type; // like | comment | follow | status | status_like | live
   final String? videoId;
+  final String? statusId;
+  final String? liveId;
   final String? commentText;
   final bool wasUnread;
   final DateTime? createdAt;
@@ -22,21 +26,25 @@ class _InboxItem {
   String? actorImage;
   String? videoThumbnail;
   String? videoTitle;
+  String? detailText;
+  String? detailImage;
 
   _InboxItem({
     required this.id,
     required this.actorId,
     required this.type,
     required this.videoId,
+    required this.statusId,
+    required this.liveId,
     required this.commentText,
     required this.wasUnread,
     required this.createdAt,
   });
 }
 
-/// TikTok-style Inbox: who liked / commented / followed you.
-/// Tapping a like or comment opens that video in For You; tapping
-/// a follow opens that person's profile.
+/// Inbox for everything: status posts, live starts, likes,
+/// comments and follows. Tapping opens the exact status, live,
+/// video or profile the notification is about.
 class NotificationsScreen extends StatefulWidget {
   /// Lets the feed switch back to For You when a video is opened
   /// from the inbox (e.g. inbox opened from Following).
@@ -52,10 +60,12 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   List<_InboxItem> _items = [];
   bool _loading = true;
   String? _error;
-  String _filter = 'all'; // all | like | comment | follow
+  String _filter = 'all';
 
   static const _filters = <(String, String)>[
     ('all', 'All'),
+    ('status', 'Status'),
+    ('live', 'Live'),
     ('like', 'Likes'),
     ('comment', 'Comments'),
     ('follow', 'Followers'),
@@ -102,6 +112,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             actorId: map['actor_id']?.toString() ?? '',
             type: map['type']?.toString() ?? '',
             videoId: map['video_id']?.toString(),
+            statusId: map['status_id']?.toString(),
+            liveId: map['live_id']?.toString(),
             commentText: map['comment_text']?.toString(),
             wasUnread: map['is_read'] != true,
             createdAt: map['created_at'] == null
@@ -155,6 +167,59 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         }
       }
 
+      // Status text/image and live titles in one query each.
+      final statusIds = items
+          .map((e) => e.statusId)
+          .whereType<String>()
+          .where((id) => id.isNotEmpty)
+          .toSet()
+          .toList();
+      if (statusIds.isNotEmpty) {
+        try {
+          final statuses = await client
+              .from('statuses')
+              .select('id, content, image_url')
+              .inFilter('id', statusIds);
+          final byId = <String, Map<String, dynamic>>{};
+          for (final row in statuses as List) {
+            final map = Map<String, dynamic>.from(row as Map);
+            byId[map['id']?.toString() ?? ''] = map;
+          }
+          for (final item in items) {
+            final status = byId[item.statusId];
+            item.detailText = status?['content']?.toString();
+            item.detailImage = status?['image_url']?.toString();
+          }
+        } catch (_) {}
+      }
+      final liveIds = items
+          .map((e) => e.liveId)
+          .whereType<String>()
+          .where((id) => id.isNotEmpty)
+          .toSet()
+          .toList();
+      if (liveIds.isNotEmpty) {
+        try {
+          final streams = await client
+              .from('live_streams')
+              .select('id, title, status')
+              .inFilter('id', liveIds);
+          final byId = <String, Map<String, dynamic>>{};
+          for (final row in streams as List) {
+            final map = Map<String, dynamic>.from(row as Map);
+            byId[map['id']?.toString() ?? ''] = map;
+          }
+          for (final item in items) {
+            final stream = byId[item.liveId];
+            if (stream != null) {
+              item.detailText = stream['status'] == 'live'
+                  ? stream['title']?.toString()
+                  : 'Live ended';
+            }
+          }
+        } catch (_) {}
+      }
+
       if (!mounted) return;
       setState(() {
         _items = items;
@@ -175,8 +240,16 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     }
   }
 
-  List<_InboxItem> get _visible =>
-      _filter == 'all' ? _items : _items.where((e) => e.type == _filter).toList();
+  List<_InboxItem> get _visible => _filter == 'all'
+      ? _items
+      : _items
+            .where(
+              (e) =>
+                  e.type == _filter ||
+                  (_filter == 'like' && e.type == 'status_like') ||
+                  (_filter == 'status' && e.type == 'status_like'),
+            )
+            .toList();
 
   String _timeAgo(DateTime? time) {
     if (time == null) return '';
@@ -190,6 +263,38 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }
 
   Future<void> _openItem(_InboxItem item) async {
+    if (item.type == 'status' || item.type == 'status_like') {
+      await Get.to(() => StatusScreen(highlightStatusId: item.statusId));
+      return;
+    }
+    if (item.type == 'live') {
+      final client = SupabaseAuth.maybeClient;
+      final liveId = item.liveId ?? '';
+      if (client == null || liveId.isEmpty) return;
+      try {
+        final row = await client
+            .from('live_streams')
+            .select()
+            .eq('id', liveId)
+            .maybeSingle();
+        if (row == null || row['status'] != 'live') {
+          Get.snackbar(
+            'Live ended',
+            'This live stream has ended.',
+            snackPosition: SnackPosition.BOTTOM,
+            backgroundColor: const Color(0xFF1E293B),
+            colorText: Colors.white,
+          );
+          return;
+        }
+        await Get.to(
+          () => LiveStreamViewerScreen(stream: Map<String, dynamic>.from(row)),
+        );
+      } catch (e) {
+        debugPrint('Open notification live failed: $e');
+      }
+      return;
+    }
     if (item.type == 'follow') {
       if (item.actorId.isNotEmpty) {
         await Get.to(() => ProfileScreen(userId: item.actorId));
@@ -309,8 +414,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         icon: Icons.notifications_none_rounded,
         title: 'No notifications yet',
         subtitle:
-            'When someone likes or comments on your video, or follows '
-            'you, it will show up here.',
+            'Status posts, live starts, likes, comments and new '
+            'followers will show up here.',
         onRetry: _load,
       );
     }
@@ -378,7 +483,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
   Widget _buildTile(_InboxItem item) {
     final (icon, iconColor, actionText) = switch (item.type) {
-      'like' => (Icons.favorite_rounded, const Color(0xFFFF3B5C), 'liked your video'),
+      'like' => (
+        Icons.favorite_rounded,
+        const Color(0xFFFF3B5C),
+        'liked your video',
+      ),
       'comment' => (
         Icons.mode_comment_rounded,
         const Color(0xFF60A5FA),
@@ -389,11 +498,28 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         const Color(0xFF8B5CF6),
         'started following you',
       ),
-      _ => (Icons.notifications_rounded, Colors.white70, 'sent you a notification'),
+      'status' => (
+        Icons.forum_rounded,
+        const Color(0xFF10B981),
+        'posted a status',
+      ),
+      'status_like' => (
+        Icons.favorite_rounded,
+        const Color(0xFFFF3B5C),
+        'liked your status',
+      ),
+      'live' => (Icons.live_tv_rounded, const Color(0xFFE53935), 'is live now'),
+      _ => (
+        Icons.notifications_rounded,
+        Colors.white70,
+        'sent you a notification',
+      ),
     };
     final detail = item.type == 'comment'
         ? (item.commentText?.trim() ?? '')
-        : (item.videoTitle?.trim() ?? '');
+        : ((item.detailText?.trim().isNotEmpty ?? false)
+              ? item.detailText!.trim()
+              : (item.videoTitle?.trim() ?? ''));
     return Material(
       color: item.wasUnread
           ? const Color(0xFF3B82F6).withValues(alpha: 0.13)
@@ -528,7 +654,20 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }
 
   Widget _videoThumb(_InboxItem item) {
-    final thumb = item.videoThumbnail?.trim() ?? '';
+    if (item.type == 'live') {
+      return Container(
+        width: 42,
+        height: 56,
+        decoration: BoxDecoration(
+          color: const Color(0xFFE53935),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: const Icon(Icons.live_tv_rounded, color: Colors.white),
+      );
+    }
+    final thumb = (item.detailImage?.trim().isNotEmpty ?? false)
+        ? item.detailImage!.trim()
+        : (item.videoThumbnail?.trim() ?? '');
     return ClipRRect(
       borderRadius: BorderRadius.circular(8),
       child: thumb.startsWith('http')

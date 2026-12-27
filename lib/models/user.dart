@@ -12,6 +12,17 @@ class User {
   final int? followers_count;
   final List<String>? following;
 
+  /// Name safe to show in the UI. Some accounts have their raw user id
+  /// (a UUID) saved as their name; never display that.
+  String get displayName {
+    final trimmed = name?.trim() ?? '';
+    if (trimmed.isEmpty) return 'LinkUp User';
+    final uuid = RegExp(
+      r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+    );
+    return uuid.hasMatch(trimmed) ? 'LinkUp User' : trimmed;
+  }
+
   User({
     this.name,
     this.uid,

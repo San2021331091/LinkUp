@@ -24,12 +24,12 @@ class Comment {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'video_id': videoId,
-        'user_id': userId,
-        'comment_text': commentText,
-        'created_at': createdAt.toIso8601String(),
-      };
+    'id': id,
+    'video_id': videoId,
+    'user_id': userId,
+    'comment_text': commentText,
+    'created_at': createdAt.toIso8601String(),
+  };
 
   /// <--- Add this copyWith method
   Comment copyWith({

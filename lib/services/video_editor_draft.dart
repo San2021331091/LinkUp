@@ -14,7 +14,8 @@ class VideoEditorDraft {
 
   File? asset(String key) {
     final name = settings[key];
-    if (name is! String || !RegExp(r'^[a-z]+\.[a-zA-Z0-9]+$').hasMatch(name)) {
+    if (name is! String ||
+        !RegExp(r'^[a-z]+[0-9]*\.[a-zA-Z0-9]+$').hasMatch(name)) {
       return null;
     }
     return File('${directory.path}/$name');
@@ -40,12 +41,26 @@ class VideoEditorDraft {
       directory,
       Map<String, dynamic>.from(jsonDecode(await file.readAsString()) as Map),
     );
-    return await draft.video.exists() ? draft : null;
+    final video = draft.asset('video');
+    if (video == null || !await video.exists() || await video.length() == 0) {
+      return null;
+    }
+    // An imported source may have disappeared since the draft was saved.
+    // Leave the saved files untouched and let the timeline recover the rest.
+    for (final key in draft.settings.keys.toList()) {
+      if (!RegExp(r'^clip[0-9]+$').hasMatch(key)) continue;
+      final clip = draft.asset(key);
+      if (clip == null || !await clip.exists() || await clip.length() == 0) {
+        draft.settings.remove(key);
+      }
+    }
+    return draft;
   }
 
   static Future<void> save({
     required File video,
     required Map<String, dynamic> settings,
+    List<File> additionalVideos = const [],
     File? music,
     File? overlay,
     File? background,
@@ -57,6 +72,7 @@ class VideoEditorDraft {
     final saved = Map<String, dynamic>.of(settings);
     final sources = {
       'video': video,
+      for (final (i, file) in additionalVideos.indexed) 'clip${i + 1}': file,
       'music': music,
       'overlay': overlay,
       'background': background,

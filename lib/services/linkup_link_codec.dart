@@ -9,7 +9,7 @@ class LinkUpLinkCodec {
   /// The deployed Netlify site that backs LinkUp app links. Shared
   /// links use this by default so they open the app (or its landing
   /// page) instead of exposing a Cloudinary file URL.
-  static const defaultWebBase = 'https://leafy-tulumba-d38c23.netlify.app';
+  static const defaultWebBase = 'https://linkupreels.netlify.app';
 
   static Uri? _webBase(String? baseUrl) {
     final rawBase = (baseUrl?.trim().isNotEmpty ?? false)
@@ -48,19 +48,11 @@ class LinkUpLinkCodec {
     return Uri(scheme: 'linkup', host: appHost, pathSegments: [cleanId]);
   }
 
-  static Uri profileUri({required String userId, String? baseUrl}) => _link(
-    appHost: 'profile',
-    webSegment: 'p',
-    id: userId,
-    baseUrl: baseUrl,
-  );
+  static Uri profileUri({required String userId, String? baseUrl}) =>
+      _link(appHost: 'profile', webSegment: 'p', id: userId, baseUrl: baseUrl);
 
-  static Uri videoUri({required String videoId, String? baseUrl}) => _link(
-    appHost: 'video',
-    webSegment: 'v',
-    id: videoId,
-    baseUrl: baseUrl,
-  );
+  static Uri videoUri({required String videoId, String? baseUrl}) =>
+      _link(appHost: 'video', webSegment: 'v', id: videoId, baseUrl: baseUrl);
 
   static String? _cleanId(String value) {
     final cleaned = value.trim();

@@ -41,11 +41,16 @@ dependencies:
   flutter_sound: ^9.30.0
   flutter_webrtc: ^1.7.0
   web_socket_channel: ^3.0.3
+  flutter_vlc_player: ^7.4.4
+  media_kit: ^1.2.6
+  media_kit_video: ^2.0.1
+  media_kit_libs_video: ^1.0.7
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  video_player_platform_interface: ^6.9.0
 
 flutter: 
   uses-material-design: true
@@ -53,6 +58,9 @@ flutter:
     - assets/.env
     - assets/icon.png
     - assets/default_avatar.png
+    - assets/ai_avatar_closed.png
+    - assets/ai_avatar_open.png
+    - assets/live_tv_channels.json
 
 flutter_launcher_icons:
   android: true

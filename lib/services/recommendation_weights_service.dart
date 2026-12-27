@@ -18,14 +18,11 @@ class RecommendationWeightsService {
 
   static RecommendationWeights get cached => _cached;
 
-  static Future<RecommendationWeights> load({
-    bool forceRefresh = false,
-  }) async {
+  static Future<RecommendationWeights> load({bool forceRefresh = false}) async {
     final fetchedAt = _fetchedAt;
     if (!forceRefresh &&
         fetchedAt != null &&
-        DateTime.now().difference(fetchedAt) <
-            const Duration(minutes: 30)) {
+        DateTime.now().difference(fetchedAt) < const Duration(minutes: 30)) {
       return _cached;
     }
     final pending = _pending;

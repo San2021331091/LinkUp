@@ -143,9 +143,7 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
       if (mounted) await _openUploadForm(File(saved.path));
     } catch (_) {
       if (mounted) {
-        _showError(
-          'Download failed. Try the site download button again.',
-        );
+        _showError('Download failed. Try the site download button again.');
       }
     } finally {
       if (mounted) setState(() => _importingVideo = false);
@@ -168,7 +166,7 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
 
       final uri = Uri.tryParse(source);
       if (uri == null) {
-        _showError('Could not read the current video.'); 
+        _showError('Could not read the current video.');
       } else if (uri.scheme == 'blob') {
         final downloadName = _defaultFileName;
         await controller.evaluateJavascript(
@@ -184,7 +182,7 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
       }
     } catch (_) {
       if (mounted) {
-        _showError('Could not import the current video.'); 
+        _showError('Could not import the current video.');
       }
     }
   }
@@ -427,10 +425,7 @@ class _GoogleFlowScreenState extends State<GoogleFlowScreen> {
                       '__LINKUP_BRIDGE_KEY__',
                       jsonEncode(_bridgeKey),
                     )
-                    .replaceFirst(
-                      '__LINKUP_HOSTS__',
-                      jsonEncode(widget.hosts),
-                    )
+                    .replaceFirst('__LINKUP_HOSTS__', jsonEncode(widget.hosts))
                     .replaceFirst(
                       '__LINKUP_DEFAULT_NAME__',
                       jsonEncode(_defaultFileName),

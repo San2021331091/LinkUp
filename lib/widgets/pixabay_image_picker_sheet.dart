@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -83,25 +86,98 @@ class _PixabayImagePickerSheetState extends State<PixabayImagePickerSheet> {
     }
   }
 
+  bool _looksLikeImage(List<int> bytes) {
+    if (bytes.length < 12) return false;
+    final jpeg = bytes[0] == 0xff && bytes[1] == 0xd8;
+    final png = bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4e;
+    final webp =
+        String.fromCharCodes(bytes.sublist(0, 4)) == 'RIFF' &&
+        String.fromCharCodes(bytes.sublist(8, 12)) == 'WEBP';
+    final gif = String.fromCharCodes(bytes.sublist(0, 3)) == 'GIF';
+    final bmp = bytes[0] == 0x42 && bytes[1] == 0x4d;
+    return jpeg || png || webp || gif || bmp;
+  }
+
+  /// Download, verify and normalize the image before the editor sees it.
+  /// A CDN can return WebP/CMYK/oversized data under a .jpg name; handing
+  /// that straight to the native exporter is what surfaced as a raw
+  /// platform exception. The editor only ever receives a plain PNG,
+  /// at most 1280px on its longest side.
+  Future<File> _downloadNormalized(String url, Object? id) async {
+    final response = await Dio().get<List<int>>(
+      url,
+      options: Options(
+        responseType: ResponseType.bytes,
+        followRedirects: true,
+        validateStatus: (status) => status == 200,
+      ),
+    );
+    final bytes = response.data;
+    if (bytes == null || bytes.isEmpty || !_looksLikeImage(bytes)) {
+      throw StateError('This image could not be downloaded. Try another.');
+    }
+    final descriptor = await ui.ImageDescriptor.encoded(
+      await ui.ImmutableBuffer.fromUint8List(Uint8List.fromList(bytes)),
+    );
+    try {
+      if (descriptor.width <= 0 || descriptor.height <= 0) {
+        throw StateError('This image could not be read. Try another.');
+      }
+      final scale = math.min(
+        1.0,
+        1280 / math.max(descriptor.width, descriptor.height),
+      );
+      final codec = await descriptor.instantiateCodec(
+        targetWidth: math.max(1, (descriptor.width * scale).round()),
+        targetHeight: math.max(1, (descriptor.height * scale).round()),
+      );
+      try {
+        final frame = await codec.getNextFrame();
+        try {
+          final png = await frame.image.toByteData(
+            format: ui.ImageByteFormat.png,
+          );
+          if (png == null) {
+            throw StateError('This image could not be prepared.');
+          }
+          final directory = await getTemporaryDirectory();
+          final file = File(
+            '${directory.path}${Platform.pathSeparator}'
+            'linkup_image_${id}_${DateTime.now().millisecondsSinceEpoch}.png',
+          );
+          await file.writeAsBytes(
+            png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+            flush: true,
+          );
+          return file;
+        } finally {
+          frame.image.dispose();
+        }
+      } finally {
+        codec.dispose();
+      }
+    } finally {
+      descriptor.dispose();
+    }
+  }
+
   Future<void> _pick(Map<String, dynamic> image) async {
     final url = image['image_url']?.toString() ?? '';
     if (url.isEmpty) return;
     setState(() => _busyId = image['id']?.toString());
     try {
-      final directory = await getTemporaryDirectory();
-      final file = File(
-        '${directory.path}${Platform.pathSeparator}'
-        'pixabay_${image['id']}_${DateTime.now().millisecondsSinceEpoch}.jpg',
-      );
-      await Dio().download(url, file.path);
-      if (!await file.exists() || await file.length() == 0) {
-        throw StateError('The downloaded image was empty.');
-      }
+      final file = await _downloadNormalized(url, image['id']);
       if (mounted) Navigator.of(context).pop(file);
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not download this image: $error')),
+          SnackBar(
+            content: Text(
+              error is StateError
+                  ? error.message
+                  : 'Could not download this image. Try another.',
+            ),
+          ),
         );
       }
     } finally {
@@ -130,7 +206,7 @@ class _PixabayImagePickerSheetState extends State<PixabayImagePickerSheet> {
               ),
               const SizedBox(height: 6),
               Text(
-                'Free stock photos from Pixabay. Tap one to use it.',
+                'Free stock photos from LinkUp Images. Tap one to use it.',
                 style: GoogleFonts.poppins(
                   color: const Color(0xFFBAC7DF),
                   fontSize: 12,
@@ -144,10 +220,10 @@ class _PixabayImagePickerSheetState extends State<PixabayImagePickerSheet> {
                       controller: _searchController,
                       textInputAction: TextInputAction.search,
                       onChanged: _onSearchChanged,
-                      onSubmitted: (_) => _search(), 
+                      onSubmitted: (_) => _search(),
                       style: const TextStyle(color: Colors.white),
                       decoration: InputDecoration(
-                        hintText: 'Search LinkUp Image', 
+                        hintText: 'Search LinkUp Image',
                         prefixIcon: const Icon(Icons.search_rounded),
                         filled: true,
                         fillColor: Colors.white.withValues(alpha: 0.07),

@@ -41,17 +41,17 @@ class StatusModel {
   }
 
   StatusModel copyWith({int? likesCount}) => StatusModel(
-        id: id,
-        userId: userId,
-        content: content,
-        imageUrl: imageUrl,
-        likesCount: likesCount ?? this.likesCount,
-        commentsCount: commentsCount,
-        sharesCount: sharesCount,
-        createdAt: createdAt,
-        updatedAt: updatedAt,
-        user: user,
-      );
+    id: id,
+    userId: userId,
+    content: content,
+    imageUrl: imageUrl,
+    likesCount: likesCount ?? this.likesCount,
+    commentsCount: commentsCount,
+    sharesCount: sharesCount,
+    createdAt: createdAt,
+    updatedAt: updatedAt,
+    user: user,
+  );
 }
 
 /// Lightweight user embedded from the `users` relation.
@@ -62,9 +62,19 @@ class StatusUser {
 
   StatusUser({required this.uid, this.name, this.image});
 
+  /// Name safe to show in the UI (never a raw UUID user id).
+  String get displayName {
+    final trimmed = name?.trim() ?? '';
+    if (trimmed.isEmpty) return 'LinkUp User';
+    final uuid = RegExp(
+      r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+    );
+    return uuid.hasMatch(trimmed) ? 'LinkUp User' : trimmed;
+  }
+
   factory StatusUser.fromMap(Map<String, dynamic> map) => StatusUser(
-        uid: map['uid'] as String,
-        name: map['name'] as String?,
-        image: map['image'] as String?,
-      );
+    uid: map['uid'] as String,
+    name: map['name'] as String?,
+    image: map['image'] as String?,
+  );
 }

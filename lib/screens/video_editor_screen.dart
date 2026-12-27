@@ -5,6 +5,9 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
+import 'package:vibely/models/video_timeline.dart';
+import 'package:vibely/services/device_video_picker.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
@@ -17,6 +20,16 @@ import 'package:vibely/services/video_editor_draft.dart';
 import 'package:vibely/widgets/jamendo_track_picker_sheet.dart';
 import 'package:vibely/widgets/jiosaavn_track_picker_sheet.dart';
 import 'package:vibely/widgets/pixabay_image_picker_sheet.dart';
+
+/// One emoji sticker placed on the video. Position is normalized
+/// (0..1) so preview and export agree at any resolution.
+class _Sticker {
+  _Sticker(this.emoji, this.position, {this.scale = 1});
+
+  final String emoji;
+  Offset position;
+  double scale;
+}
 
 class VideoEditorResult {
   const VideoEditorResult(
@@ -175,7 +188,7 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
     ],
   };
 
-  late final VideoPlayerController _player;
+  late VideoPlayerController _player;
   VideoPlayerController? _overlayPlayer;
   VideoPlayerController? _musicPlayer;
   File? _overlayFile;
@@ -190,16 +203,25 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
   bool _allowPop = false;
   bool _confirming = false;
   VideoEditorResult? _embeddedResult;
+  String? _lastExportError;
   String? _previewError;
-  RangeValues _trim = const RangeValues(0, 1);
-  // CapCut-style split segments inside the trim range, exported in order.
-  List<RangeValues> _segments = const [];
-  // Transition into each segment (parallel to _segments):
-  // 'none', 'fade', 'zoom', or 'slide'. Index 0 is ignored on export.
-  List<String> _transitions = const [];
-  int _selectedSegment = 0;
+  late VideoClip _original;
+  late String _playerPath;
+  late VideoTimeline _timeline;
+  List<VideoClip> get _segments => _timeline.clips;
+  final _imports = <File>[];
+  final _undo = <(VideoTimeline, int)>[];
+  final _redo = <(VideoTimeline, int)>[];
+  bool _trimming = false;
   int _currentSegment = 0;
-  final Map<int, Uint8List> _thumbnails = {};
+  int _thumbnailRevision = 0;
+  final Map<(String, int), Uint8List> _thumbnails = {};
+  double _backgroundScale = .9;
+  double? _scrubMs;
+  final _stripController = ScrollController();
+  Future<void>? _scrubSeek;
+  List<String> get _draftPaths =>
+      {widget.videoFile.path, for (final c in _segments) c.path}.toList();
   double? _crop = 9 / 16;
   double _speed = 1;
   double _originalVolume = 1;
@@ -207,19 +229,19 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
   // Trim audio + delay live on the editor main screen (Sound section),
   // not in a separate sheet: which part of the song plays, and how
   // many seconds into the video it starts.
-  double _musicTrimStart = 0;
-  double? _musicTrimEnd;
+  MusicTrim? _musicTrim;
   double _musicDelay = 0;
   bool _muted = false;
   String _filter = 'Normal';
   String _caption = '';
   String _font = 'Sans';
   Color _captionColor = Colors.white;
-  String _emoji = '';
+  final List<_Sticker> _stickers = [];
+  int? _selectedSticker;
   Offset _captionPosition = const Offset(.5, .2);
-  Offset _emojiPosition = const Offset(.5, .7);
   Offset _overlayPosition = const Offset(.72, .72);
   double _overlayScale = .26;
+  double _overlayAspect = 1.4;
   // Background: 'fill' crops to fill the frame (default); 'fit' shows
   // the whole video over a color or image background.
   String _backgroundMode = 'fill';
@@ -229,24 +251,29 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
   // tool panel opens at a time instead of every section stacked.
   String _tool = 'trim';
   bool _musicPreviewPlaying = false;
+  bool _syncingMusic = false;
   // Transition preview: 0 to 1 over the first 400 ms of a clip,
   // matching what export renders.
   final ValueNotifier<double> _transitionProgress = ValueNotifier(1);
   Timer? _transitionTimer;
 
-  double get _duration => _player.value.duration.inMilliseconds / 1000;
-  double get _aspect => (_crop ?? _player.value.aspectRatio).clamp(.2, 5);
+  double get _aspect => (_crop ?? _original.aspect).clamp(.2, 5);
+  int get _positionMs => _timeline.positionMs(
+    _currentSegment,
+    _player.value.position.inMilliseconds,
+  );
+  double get _elapsed => _positionMs / 1000 / _speed;
   double get _audibleVolume => _muted ? 0 : _originalVolume;
-  double get _musicDuration =>
-      (_musicPlayer?.value.duration.inMilliseconds ?? 0) / 1000;
-  double get _musicTrimEndValue =>
-      (_musicTrimEnd ?? _musicDuration).clamp(0, _musicDuration).toDouble();
-  double get _musicTrimLength =>
-      math.max(0.1, _musicTrimEndValue - _musicTrimStart); 
+  double get _musicDuration => (_musicTrim?.durationMs ?? 0) / 1000;
+  double get _musicTrimStart => (_musicTrim?.startMs ?? 0) / 1000;
+  double get _musicTrimEndValue => (_musicTrim?.endMs ?? 0) / 1000;
+  int get _musicDelayMs => (_musicDelay * 1000).round();
+  int get _outputDurationMs => (_timeline.lengthMs / _speed).round();
 
   @override
   void initState() {
     super.initState();
+    _playerPath = widget.videoFile.path;
     _player = VideoPlayerController.file(
       widget.videoFile,
       videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
@@ -257,108 +284,178 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
   Future<void> _initialize() async {
     try {
       await _player.initialize();
-      if (_duration <= 0) {
+      if (_player.value.duration.inMilliseconds <= 0) {
         throw StateError('This video has no playable duration.');
       }
       if (!mounted) return;
-      _restoreDraft();
+      _original = _clipFor(widget.videoFile, _player);
+      final missing = <String>{};
+      _restoreDraft(missing);
       await _player.setVolume(_audibleVolume);
       await _player.setPlaybackSpeed(_speed);
-      await _seekToStart();
-      if (_overlayFile != null && _overlayType == 'video') {
-        await _setOverlay(_overlayFile!, true);
+      await _loadSource(_segments.first);
+      await _player.seekTo(Duration(milliseconds: _segments.first.startMs));
+      // Optional draft assets must never make the whole editor unusable:
+      // a missing background, overlay or song is dropped and the clips
+      // themselves stay editable.
+      if (_backgroundFile != null) {
+        try {
+          final (normalized, _) = await _normalizeImage(_backgroundFile!);
+          _backgroundFile = normalized;
+        } catch (_) {
+          _backgroundFile = null;
+          missing.add('background');
+        }
+      }
+      if (_overlayFile != null) {
+        try {
+          await _setOverlay(_overlayFile!, _overlayType == 'video');
+        } catch (_) {
+          _overlayFile = null;
+          _overlayType = null;
+          missing.add('overlay');
+        }
       }
       if (_musicFile != null) {
-        await _setMusic(
-          _musicFile!,
-          _musicTitle ?? 'Music',
-          credit: _musicCredit,
-          owned: false,
-          keepTrimAndDelay: true,
-        );
+        try {
+          await _setMusic(
+            _musicFile!,
+            _musicTitle ?? 'Music',
+            credit: _musicCredit,
+            owned: false,
+            keepTrimAndDelay: true,
+          );
+        } catch (_) {
+          _musicFile = null;
+          _musicTitle = null;
+          _musicCredit = null;
+          missing.add('music');
+        }
       }
       if (!mounted) return;
       setState(() => _ready = true);
+      if (missing.isNotEmpty) {
+        _show(
+          'Could not restore ${missing.join(', ')}. Review the draft before uploading.',
+        );
+      }
       unawaited(_loadThumbnails());
       await _play();
     } catch (error) {
       if (mounted) {
-        setState(() => _previewError = 'Could not preview this video: $error');
+        debugPrint('Video preview failed: $error');
+        setState(
+          () => _previewError =
+              'Could not preview this file. Choose another video.',
+        );
       }
     }
   }
 
-  void _restoreDraft() {
+  void _restoreDraft(Set<String> missing) {
     final draft = widget.draft;
     final settings = draft?.settings ?? const <String, dynamic>{};
-    double number(String key, double fallback) =>
-        (settings[key] as num?)?.toDouble() ?? fallback;
-    Offset position(String key, Offset fallback) =>
-        Offset(number('${key}X', fallback.dx), number('${key}Y', fallback.dy));
-    final start = number('start', 0).clamp(0.0, _duration);
-    final end = number('end', _duration).clamp(start, _duration);
-    _trim = RangeValues(start, end);
-    final savedSegments = settings['segments'];
-    _segments = savedSegments is List
-        ? savedSegments
-              .whereType<List>()
-              .map(
-                (pair) => RangeValues(
-                  (pair[0] as num).toDouble().clamp(0.0, _duration),
-                  (pair[1] as num).toDouble().clamp(0.0, _duration),
-                ),
-              )
-              .where((segment) => segment.end > segment.start)
-              .toList()
-        : [_trim];
-    if (_segments.isEmpty) _segments = [_trim];
-    final savedTransitions = settings['transitions'];
-    _transitions = List<String>.generate(
-      _segments.length,
-      (i) =>
-          savedTransitions is List &&
-              i < savedTransitions.length &&
-              savedTransitions[i] is String
-          ? savedTransitions[i] as String
-          : 'none',
+    double number(String key, double fallback) {
+      final value = settings[key];
+      return value is num && value.isFinite ? value.toDouble() : fallback;
+    }
+
+    Offset position(String key, Offset fallback) => Offset(
+      number('${key}X', fallback.dx).clamp(0, 1).toDouble(),
+      number('${key}Y', fallback.dy).clamp(0, 1).toDouble(),
     );
+    try {
+      _timeline = VideoTimeline.restore(
+        settings,
+        _original,
+        (id) => id == 0 ? widget.videoFile.path : draft?.asset('clip$id')?.path,
+        onSkippedClip: () => missing.add('some clips'),
+      );
+    } catch (_) {
+      // A damaged draft or a missing imported clip falls back to the
+      // original video instead of leaving the editor with no preview.
+      _timeline = VideoTimeline([_original]);
+      missing.add('saved cuts');
+    }
     if (draft == null) return;
-    _crop = (settings['crop'] as num?)?.toDouble();
-    _speed = number('speed', 1);
-    _filter = settings['filter'] as String? ?? 'Normal';
-    _originalVolume = number('originalVolume', 1);
-    _musicVolume = number('musicVolume', .65);
+    final savedCrop = (settings['crop'] as num?)?.toDouble();
+    _crop = savedCrop != null && savedCrop.isFinite && savedCrop > 0
+        ? savedCrop.clamp(.2, 5).toDouble()
+        : null;
+    _speed = number('speed', 1).clamp(.5, 2).toDouble();
+    final savedFilter = settings['filter'] as String?;
+    _filter = _filters.containsKey(savedFilter) ? savedFilter! : 'Normal';
+    _originalVolume = number('originalVolume', 1).clamp(0, 1).toDouble();
+    _musicVolume = number('musicVolume', .65).clamp(0, 1).toDouble();
     _muted = settings['muted'] == true;
     _caption = settings['caption'] as String? ?? '';
     _font = settings['font'] as String? ?? 'Sans';
     _captionColor = Color(settings['captionColor'] as int? ?? 0xffffffff);
-    _emoji = settings['emoji'] as String? ?? '';
     _captionPosition = position('caption', _captionPosition);
-    _emojiPosition = position('emoji', _emojiPosition);
+    _stickers.clear();
+    final savedStickers = settings['stickers'];
+    if (savedStickers is List) {
+      for (final entry in savedStickers) {
+        if (entry is! Map) continue;
+        final emoji = entry['emoji']?.toString() ?? '';
+        if (emoji.isEmpty) continue;
+        double coord(String key, double fallback) {
+          final value = entry[key];
+          return value is num && value.isFinite
+              ? value.clamp(0, 1).toDouble()
+              : fallback;
+        }
+
+        final scaleValue = entry['scale'];
+        _stickers.add(
+          _Sticker(
+            emoji,
+            Offset(coord('x', .5), coord('y', .7)),
+            scale: scaleValue is num && scaleValue.isFinite
+                ? scaleValue.clamp(.4, 2.5).toDouble()
+                : 1,
+          ),
+        );
+      }
+    }
+    // Drafts saved before multi-sticker support hold one emoji.
+    final legacyEmoji = settings['emoji'] as String? ?? '';
+    if (_stickers.isEmpty && legacyEmoji.isNotEmpty) {
+      _stickers.add(
+        _Sticker(legacyEmoji, position('emoji', const Offset(.5, .7))),
+      );
+    }
+    _selectedSticker = _stickers.isEmpty ? null : _stickers.length - 1;
     _overlayPosition = position('overlay', _overlayPosition);
-    _overlayScale = number('overlayScale', .26);
-    _backgroundMode = settings['backgroundMode'] as String? ?? 'fill';
-    _backgroundColor =
-        Color(settings['backgroundColor'] as int? ?? 0xff000000);
+    _overlayScale = number('overlayScale', .26).clamp(.12, .5).toDouble();
+    _backgroundMode = settings['backgroundMode'] == 'fit' ? 'fit' : 'fill';
+    if (settings['backgroundMode'] == null &&
+        draft.asset('background') != null) {
+      _backgroundMode = 'fit';
+    }
+    _backgroundColor = Color(settings['backgroundColor'] as int? ?? 0xff000000);
     _overlayFile = draft.asset('overlay');
     _backgroundFile = draft.asset('background');
-    if (_backgroundFile != null) _backgroundMode = 'fit';
-    _overlayType = settings['overlayType'] as String?;
+    _backgroundScale = number('backgroundScale', .9).clamp(.4, 1).toDouble();
+    _overlayType = settings['overlayType'] == 'video' ? 'video' : 'image';
     _musicFile = draft.asset('music');
     _musicTitle = settings['musicTitle'] as String?;
     _musicCredit = settings['musicCredit'] as String?;
-    _musicTrimStart = number('musicTrimStart', 0);
-    _musicTrimEnd = (settings['musicTrimEnd'] as num?)?.toDouble();
     _musicDelay = number('musicDelay', 0).clamp(0, 10).toDouble();
   }
 
   @override
   void dispose() {
+    for (final file in _imports) {
+      unawaited(_delete(file));
+    }
     _transitionTimer?.cancel();
+    _stripController.dispose();
     _transitionProgress.dispose();
     _player.removeListener(_checkTrim);
     unawaited(_player.dispose());
     unawaited(_overlayPlayer?.dispose());
+    _musicPlayer?.removeListener(_checkMusicPreview);
     unawaited(_musicPlayer?.dispose());
     if (_ownsMusic && _musicFile != null) unawaited(_delete(_musicFile!));
     super.dispose();
@@ -372,159 +469,199 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
     }
   }
 
-  Future<void> _play() async {
-    // Restart only when playback finished the last timeline clip;
-    // _segmentsEnd is a source-time value and is meaningless once
-    // clips are duplicated or reordered.
-    if (_player.value.isCompleted ||
-        (_segments.isNotEmpty &&
-            _currentSegment >= _segments.length - 1 &&
-            _player.value.position.inMilliseconds >=
-                (_segments.last.end * 1000).round() - 50)) {
-      _currentSegment = 0;
-      await _seekToStart();
+  VideoClip _clipFor(File file, VideoPlayerController player) {
+    final ms = player.value.duration.inMilliseconds;
+    if (ms <= 0 || player.value.size.isEmpty) {
+      throw StateError('Choose a playable video.');
     }
+    return VideoClip(
+      path: file.path,
+      durationMs: ms,
+      endMs: ms,
+      aspect: player.value.aspectRatio,
+    );
+  }
+
+  Future<VideoPlayerController> _openSource(File file) async {
+    final player = VideoPlayerController.file(
+      file,
+      videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+    );
+    try {
+      await player.initialize();
+      await player.setVolume(_audibleVolume);
+      await player.setPlaybackSpeed(_speed);
+      _clipFor(file, player);
+      return player;
+    } catch (_) {
+      await player.dispose();
+      rethrow;
+    }
+  }
+
+  Future<void> _loadSource(
+    VideoClip clip, [
+    VideoPlayerController? prepared,
+  ]) async {
+    if (_playerPath == clip.path) return;
+    final next = prepared ?? await _openSource(File(clip.path));
+    if (!mounted) {
+      await next.dispose();
+      return;
+    }
+    final old = _player..removeListener(_checkTrim);
+    setState(() {
+      _player = next..addListener(_checkTrim);
+      _playerPath = clip.path;
+    });
+    await old.dispose();
+  }
+
+  Future<void> _play() async {
+    if (!_seeking &&
+        (_playerPath != _segments[_currentSegment].path ||
+            _player.value.isCompleted ||
+            _positionMs >= _timeline.lengthMs - 20)) {
+      await _seekToSegment(_player.value.isCompleted ? 0 : _currentSegment);
+      return;
+    }
+    if (_musicPreviewPlaying) await _stopMusicPreview();
+    if (!mounted) return;
     await _player.play();
     await _overlayPlayer?.play();
     await _syncMusicToVideo();
   }
 
-  // Keeps preview music inside the trim range and silent until the
-  // delay has passed, matching what export renders.
   Future<void> _syncMusicToVideo() async {
     final music = _musicPlayer;
-    if (music == null || _musicDuration <= 0) return;
-    final start = _segments.isEmpty ? _trim.start : _segments.first.start;
-    final elapsed =
-        (_player.value.position.inMilliseconds / 1000 - start) / _speed;
-    if (elapsed < _musicDelay) {
-      await music.pause();
-      await music.seekTo(
-        Duration(milliseconds: (_musicTrimStart * 1000).round()),
-      );
+    final trim = _musicTrim;
+    if (music == null ||
+        trim == null ||
+        _musicPreviewPlaying ||
+        _syncingMusic ||
+        music.value.hasError) {
       return;
     }
-    final target =
-        _musicTrimStart + (elapsed - _musicDelay) % _musicTrimLength;
-    final current = music.value.position.inMilliseconds / 1000;
-    if ((current - target).abs() > 0.4) {
-      await music.seekTo(Duration(milliseconds: (target * 1000).round()));
-    }
-    if (_player.value.isPlaying && !music.value.isPlaying) {
-      await music.play();
+    _syncingMusic = true;
+    try {
+      final target = trim.positionMs((_elapsed * 1000).round(), _musicDelayMs);
+      if (target == null || !_player.value.isPlaying) {
+        if (music.value.isPlaying) await music.pause();
+        return;
+      }
+      final position = music.value.position.inMilliseconds;
+      if (!music.value.isPlaying ||
+          position < trim.startMs ||
+          position >= trim.endMs ||
+          (position - target).abs() > 250) {
+        await music.seekTo(Duration(milliseconds: target));
+      }
+      if (mounted &&
+          music == _musicPlayer &&
+          !_musicPreviewPlaying &&
+          _player.value.isPlaying &&
+          !music.value.isPlaying) {
+        await music.play();
+      }
+    } on PlatformException catch (error) {
+      debugPrint('Music preview failed: $error');
+    } finally {
+      _syncingMusic = false;
     }
   }
 
   Future<void> _pause() async {
     await _player.pause();
     await _overlayPlayer?.pause();
-    await _musicPlayer?.pause();
-  }
-
-  Future<void> _seekToStart() async {
-    final start = _segments.isEmpty ? _trim.start : _segments.first.start;
-    await _player.seekTo(Duration(milliseconds: (start * 1000).round()));
-    await _overlayPlayer?.seekTo(Duration.zero);
-    await _musicPlayer?.pause();
-    await _musicPlayer?.seekTo(
-      Duration(milliseconds: (_musicTrimStart * 1000).round()),
-    );
+    await _stopMusicPreview();
   }
 
   void _checkTrim() {
+    if (!mounted ||
+        !_ready ||
+        _busy ||
+        _seeking ||
+        _trimming ||
+        _scrubMs != null) {
+      return;
+    }
     final value = _player.value;
-    if (!_ready || _busy || _seeking || _segments.isEmpty) return;
     if (!value.isPlaying && !value.isCompleted) return;
-    final position = value.position.inMilliseconds / 1000;
-    // Start the music once the delay passes; loop it inside the trim.
-    final music = _musicPlayer;
-    if (music != null && value.isPlaying) {
-      final elapsed = (position - _segments.first.start) / _speed;
-      final musicPosition = music.value.position.inMilliseconds / 1000;
-      if (elapsed >= _musicDelay && !music.value.isPlaying) {
-        unawaited(_syncMusicToVideo());
-      } else if (music.value.isPlaying &&
-          musicPosition >= _musicTrimEndValue - 0.08) {
-        unawaited(
-          music.seekTo(
-            Duration(milliseconds: (_musicTrimStart * 1000).round()),
-          ),
-        );
-      }
+    final clip = _segments[_currentSegment];
+    if (value.isCompleted || value.position.inMilliseconds >= clip.endMs - 20) {
+      unawaited(_seekToSegment((_currentSegment + 1) % _segments.length));
+      return;
     }
-    // Preview follows clip order on the timeline, so reordered clips
-    // play in the order they will export.
-    final current = _segments[_currentSegment.clamp(0, _segments.length - 1)];
-    if (position >= current.start && position < current.end - 0.05) return;
-    // Do not re-derive the current clip from source position: a
-    // duplicated clip shares its source range with the original, so
-    // position alone always matches the first copy and the duplicate
-    // would never preview. Timeline taps set _currentSegment via
-    // _seekToSegment; playback advances it in order below.
-    if (position >= current.end - 0.05) {
-      if (_currentSegment < _segments.length - 1) {
-        unawaited(_seekToSegment(_currentSegment + 1));
-      } else {
-        unawaited(_repeatTrim());
-      }
-    }
+    if (value.isPlaying && _musicPlayer != null) unawaited(_syncMusicToVideo());
   }
 
   void _runTransitionPreview(int index) {
     _transitionTimer?.cancel();
-    final type = index < _transitions.length ? _transitions[index] : 'none';
-    if (index == 0 || type == 'none') {
+    if (index == 0 || _segments[index].transition == 'none') {
       _transitionProgress.value = 1;
       return;
     }
     _transitionProgress.value = 0;
-    final started = DateTime.now();
+    final started = Stopwatch()..start();
     _transitionTimer = Timer.periodic(const Duration(milliseconds: 16), (
       timer,
     ) {
-      final elapsed = DateTime.now().difference(started).inMilliseconds;
-      _transitionProgress.value = (elapsed / 400).clamp(0.0, 1.0);
-      if (elapsed >= 400) timer.cancel();
+      _transitionProgress.value = (started.elapsedMilliseconds / 400).clamp(
+        0.0,
+        1.0,
+      );
+      if (_transitionProgress.value >= 1) timer.cancel();
     });
   }
 
-  Future<void> _seekToSegment(int index) async {
-    _seeking = true;
-    _currentSegment = index;
-    _runTransitionPreview(index);
+  Future<void> _seekToSegment(
+    int index, {
+    int? sourceMs,
+    bool play = true,
+    VideoPlayerController? prepared,
+  }) async {
+    if (_seeking || !mounted) return;
+    setState(() => _seeking = true);
+    final clip = _segments[index];
     try {
-      await _player.seekTo(
-        Duration(milliseconds: (_segments[index].start * 1000).round()),
-      );
-      if (mounted && !_busy) await _play();
+      await _pause();
+      await _scrubSeek;
+      if (!mounted) return;
+      await _loadSource(clip, prepared);
+      if (!mounted) return;
+      setState(() => _currentSegment = index);
+      _revealCurrentClip();
+      await _player.seekTo(Duration(milliseconds: sourceMs ?? clip.startMs));
+      final overlay = _overlayPlayer;
+      if (overlay != null && overlay.value.duration.inMilliseconds > 0) {
+        await overlay.seekTo(
+          Duration(
+            milliseconds:
+                (_elapsed * 1000).round() %
+                overlay.value.duration.inMilliseconds,
+          ),
+        );
+      }
+      if (!mounted) return;
+      _transitionTimer?.cancel();
+      _transitionProgress.value = 1;
+      if (play && !_busy) {
+        if (sourceMs == null) _runTransitionPreview(index);
+        await _play();
+      }
+    } catch (error) {
+      debugPrint('Clip preview failed: $error');
+      if (mounted) {
+        _show('Could not play clip ${index + 1}. Try opening the clip again.');
+      }
     } finally {
-      _seeking = false;
-    }
-  }
-
-  Future<void> _previewTransition() async {
-    if (_selectedSegment <= 0 || _selectedSegment >= _segments.length) {
-      return;
-    }
-    final previous = _segments[_selectedSegment - 1];
-    _seeking = true;
-    _currentSegment = _selectedSegment - 1;
-    _transitionTimer?.cancel();
-    _transitionProgress.value = 1;
-    try {
-      final start = math.max(previous.start, previous.end - 1);
-      await _player.seekTo(Duration(milliseconds: (start * 1000).round()));
-      if (mounted && !_busy) await _play();
-    } finally {
-      _seeking = false;
+      if (mounted) setState(() => _seeking = false);
     }
   }
 
   Future<void> _showTransitionPicker(int index) async {
     if (index <= 0 || index >= _segments.length) return;
-    final selected = index < _transitions.length
-        ? _transitions[index]
-        : 'none';
+    final selected = _segments[index].transition;
     final transition = await showModalBottomSheet<String>(
       context: context,
       builder: (context) => SafeArea(
@@ -534,9 +671,7 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
             const ListTile(title: Text('Transition')),
             for (final option in ['none', 'fade', 'zoom', 'slide'])
               ListTile(
-                title: Text(
-                  option[0].toUpperCase() + option.substring(1),
-                ),
+                title: Text(option[0].toUpperCase() + option.substring(1)),
                 trailing: option == selected
                     ? const Icon(Icons.check_rounded)
                     : null,
@@ -547,145 +682,222 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
       ),
     );
     if (!mounted || transition == null || index >= _segments.length) return;
-    setState(() {
-      _syncTransitions();
-      _transitions = [..._transitions]..[index] = transition;
-      _selectedSegment = index;
-    });
-    unawaited(_previewTransition());
+    _setTransition(index, transition);
   }
 
-  void _syncTransitions() {
-    _transitions = List<String>.generate(
-      _segments.length,
-      (i) => i < _transitions.length ? _transitions[i] : 'none',
+  void _snapshot() {
+    _undo.add((_timeline, _currentSegment));
+    if (_undo.length > 50) _undo.removeAt(0);
+    _redo.clear();
+  }
+
+  void _apply(VideoTimeline timeline, int index, {bool record = true}) {
+    if (record) _snapshot();
+    setState(() {
+      _timeline = timeline;
+      _currentSegment = index;
+    });
+    unawaited(_loadThumbnails());
+    unawaited(_seekToSegment(index, play: false));
+  }
+
+  void _history({required bool redo}) {
+    final stack = redo ? _redo : _undo;
+    if (stack.isEmpty) return;
+    (redo ? _undo : _redo).add((_timeline, _currentSegment));
+    final (timeline, index) = stack.removeLast();
+    _apply(timeline, index, record: false);
+  }
+
+  void _setTransition(int index, String transition) {
+    _snapshot();
+    setState(
+      () => _timeline = _timeline.replace(
+        index,
+        _segments[index].copyWith(transition: transition),
+      ),
+    );
+    final previous = _segments[index - 1];
+    unawaited(
+      _seekToSegment(
+        index - 1,
+        sourceMs: math.max(previous.startMs, previous.endMs - 1000),
+      ),
     );
   }
 
-  void _moveSelectedSegment(int delta) {
-    final target = _selectedSegment + delta;
-    if (target < 0 || target >= _segments.length) return;
-    setState(() {
-      _syncTransitions();
-      final segments = [..._segments];
-      final transitions = [..._transitions];
-      final segment = segments.removeAt(_selectedSegment);
-      final transition = transitions.removeAt(_selectedSegment);
-      segments.insert(target, segment);
-      transitions.insert(target, transition);
-      _segments = segments;
-      _transitions = transitions;
-      _selectedSegment = target;
-      _thumbnails.clear();
-    });
-    unawaited(_loadThumbnails());
-    // Preview the moved clip itself, not clip 1, so the new order is
-    // visible immediately.
-    unawaited(_seekToSegment(target));
-  }
-
-  void _duplicateSelectedSegment() {
-    if (_segments.isEmpty) return;
-    final duplicateIndex = _selectedSegment + 1;
-    setState(() {
-      _syncTransitions();
-      _segments = [..._segments]
-        ..insert(duplicateIndex, _segments[_selectedSegment]);
-      _transitions = [..._transitions]
-        ..insert(duplicateIndex, _transitions[_selectedSegment]);
-      _selectedSegment = duplicateIndex;
-      _thumbnails.clear();
-    });
-    unawaited(_loadThumbnails());
-    // Preview the duplicate so it is obvious the copy exists and
-    // plays; the timeline now shows it as its own sequential clip.
-    unawaited(_seekToSegment(duplicateIndex));
+  Future<void> _addClip() async {
+    if (_busy || _seeking) return;
+    setState(() => _busy = true);
+    File? file;
+    try {
+      await _pause();
+      file = await DeviceVideoPicker().pickFromStorage();
+      if (file == null || !mounted) return;
+      final prepared = await _openSource(file);
+      if (!mounted) {
+        await prepared.dispose();
+        return;
+      }
+      final clip = _clipFor(file, prepared);
+      _imports.add(file);
+      _snapshot();
+      final insertAt = _currentSegment + 1;
+      setState(() {
+        // Merge at the selected clip, CapCut-style: the new clip goes
+        // immediately after it instead of always jumping to the end.
+        _timeline = VideoTimeline([..._segments]..insert(insertAt, clip));
+        _currentSegment = insertAt;
+      });
+      unawaited(_loadThumbnails());
+      await _seekToSegment(_currentSegment, play: false, prepared: prepared);
+    } catch (error) {
+      debugPrint('Video import failed: $error');
+      if (mounted) {
+        _show('Could not add that video. Choose another playable clip.');
+      }
+    } finally {
+      if (file != null && !_imports.contains(file)) await _delete(file);
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _loadThumbnails() async {
-    for (var i = 0; i < _segments.length && i < 16; i++) {
-      if (_thumbnails.containsKey(i)) continue;
+    final revision = ++_thumbnailRevision;
+    for (final clip in _segments) {
+      if (!mounted || revision != _thumbnailRevision) return;
+      final key = (clip.path, clip.startMs);
+      if (_thumbnails.containsKey(key)) continue;
       try {
-        final data = await VideoThumbnail.thumbnailData(
-          video: widget.videoFile.path,
+        final bytes = await VideoThumbnail.thumbnailData(
+          video: clip.path,
           imageFormat: ImageFormat.JPEG,
-          timeMs: (_segments[i].start * 1000).round(),
+          timeMs: clip.startMs,
           maxWidth: 160,
           quality: 60,
         );
-        if (data != null && mounted) {
-          setState(() => _thumbnails[i] = data);
+        if (mounted && bytes != null && revision == _thumbnailRevision) {
+          setState(() => _thumbnails[key] = bytes);
         }
       } catch (_) {
-        // Thumbnails are decoration; the gradient clip still works.
+        // The numbered clip remains usable without a thumbnail.
       }
     }
   }
 
   void _splitAtPlayhead() {
-    final position = _player.value.position.inMilliseconds / 1000;
-    for (var i = 0; i < _segments.length; i++) {
-      final segment = _segments[i];
-      if (position > segment.start + 0.3 && position < segment.end - 0.3) {
-        setState(() {
-          _segments = [
-            ..._segments.sublist(0, i),
-            RangeValues(segment.start, position),
-            RangeValues(position, segment.end),
-            ..._segments.sublist(i + 1),
-          ];
-          _transitions = [..._transitions]..insert(i + 1, 'none');
-          _syncTransitions();
-          _selectedSegment = i + 1;
-          _thumbnails.clear();
-        });
-        unawaited(_loadThumbnails());
-        return;
-      }
-    }
-    _show('Move the playhead inside a clip, then tap Split.');
-  }
-
-  void _deleteSelectedSegment() {
-    if (_segments.length <= 1) {
-      _show('Keep at least one clip segment.');
+    final next = _timeline.split(
+      _currentSegment,
+      _player.value.position.inMilliseconds,
+    );
+    if (next == null) {
+      _show('Leave at least 0.3 seconds on each side of the cut.');
       return;
     }
-    setState(() {
-      _segments = [..._segments]..removeAt(_selectedSegment);
-      if (_selectedSegment < _transitions.length) {
-        _transitions = [..._transitions]..removeAt(_selectedSegment);
-      }
-      _syncTransitions();
-      _selectedSegment = _selectedSegment.clamp(0, _segments.length - 1);
-      _currentSegment = 0;
-      _thumbnails.clear();
-    });
-    unawaited(_loadThumbnails());
-    unawaited(_seekToStart());
+    _apply(next, _currentSegment + 1);
   }
 
-  Future<void> _repeatTrim() async {
-    _seeking = true;
-    try {
-      await _seekToStart();
-      if (mounted && !_busy) await _play();
-    } finally {
-      _seeking = false;
+  Future<ui.ImageDescriptor> _imageDescriptor(File file) async {
+    if (!await file.exists() || await file.length() == 0) {
+      throw StateError('That image file is missing. Choose it again.');
     }
+    try {
+      return await ui.ImageDescriptor.encoded(
+        await ui.ImmutableBuffer.fromUint8List(await file.readAsBytes()),
+      );
+    } catch (_) {
+      throw StateError('That image could not be read. Choose another.');
+    }
+  }
+
+  /// Re-encode any picked/downloaded image as a plain PNG capped at
+  /// 1280px. Downloaded stock images can be WebP/CMYK/oversized data
+  /// under a .jpg name; the native exporter must never receive that
+  /// raw file, which is what surfaced as a platform exception.
+  Future<(File, double)> _normalizeImage(File file) async {
+    final descriptor = await _imageDescriptor(file);
+    try {
+      if (descriptor.width <= 0 || descriptor.height <= 0) {
+        throw StateError('That image could not be read. Choose another.');
+      }
+      final aspect = descriptor.width / descriptor.height;
+      final scale = math.min(
+        1.0,
+        1280 / math.max(descriptor.width, descriptor.height),
+      );
+      final codec = await descriptor.instantiateCodec(
+        targetWidth: math.max(1, (descriptor.width * scale).round()),
+        targetHeight: math.max(1, (descriptor.height * scale).round()),
+      );
+      try {
+        final frame = await codec.getNextFrame();
+        try {
+          final png = await frame.image.toByteData(
+            format: ui.ImageByteFormat.png,
+          );
+          if (png == null) {
+            throw StateError('That image could not be prepared.');
+          }
+          final directory = await getTemporaryDirectory();
+          final normalized = File(
+            '${directory.path}/editor_image_'
+            '${DateTime.now().microsecondsSinceEpoch}.png',
+          );
+          await normalized.writeAsBytes(
+            png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+            flush: true,
+          );
+          _imports.add(normalized);
+          return (normalized, aspect);
+        } finally {
+          frame.image.dispose();
+        }
+      } finally {
+        codec.dispose();
+      }
+    } finally {
+      descriptor.dispose();
+    }
+  }
+
+  void _setBackgroundMode(String mode) {
+    setState(() {
+      _backgroundMode = mode;
+      // At 100% a same-ratio clip covers the whole canvas, so choosing
+      // a background would look as if nothing happened. Reveal it.
+      if (mode == 'fit' && _backgroundScale >= .99) {
+        _backgroundScale = .9;
+      }
+    });
   }
 
   Future<void> _setOverlay(File file, bool video) async {
     VideoPlayerController? controller;
+    var overlayFile = file;
     try {
+      var aspect = 1.4;
       if (video) {
         controller = VideoPlayerController.file(
           file,
           videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
         );
         await controller.initialize();
+        if (controller.value.size.isEmpty ||
+            controller.value.duration.inMilliseconds <= 0) {
+          throw StateError('Choose a playable overlay video.');
+        }
+        aspect = controller.value.aspectRatio;
         await controller.setVolume(0);
         await controller.setLooping(true);
+        await controller.seekTo(
+          Duration(
+            milliseconds:
+                (_elapsed * 1000).round() %
+                controller.value.duration.inMilliseconds,
+          ),
+        );
+      } else {
+        (overlayFile, aspect) = await _normalizeImage(file);
       }
       if (!mounted) {
         await controller?.dispose();
@@ -693,8 +905,9 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
       }
       final oldController = _overlayPlayer;
       setState(() {
-        _overlayFile = file;
+        _overlayFile = overlayFile;
         _overlayType = video ? 'video' : 'image';
+        _overlayAspect = aspect.clamp(.1, 10).toDouble();
         _overlayPlayer = controller;
       });
       await oldController?.dispose();
@@ -719,13 +932,23 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
   }
 
   Future<void> _pickPixabayOverlay() async {
-    final file = await showModalBottomSheet<File>(
-      context: context,
-      isScrollControlled: true,
-      builder: (_) =>
-          const PixabayImagePickerSheet(title: 'LinkUp Image overlay'),
-    );
-    if (file != null && mounted) await _setOverlay(file, false);
+    try {
+      final file = await showModalBottomSheet<File>(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) =>
+            const PixabayImagePickerSheet(title: 'LinkUp Image overlay'),
+      );
+      if (file != null && mounted) await _setOverlay(file, false);
+    } catch (error) {
+      if (mounted) {
+        _show(
+          error is StateError
+              ? error.message
+              : 'Could not open that image. Choose another.',
+        );
+      }
+    }
   }
 
   Future<void> _pickBackgroundImage({required bool pixabay}) async {
@@ -745,13 +968,19 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
         if (selected != null) file = File(selected.path);
       }
       if (file != null && mounted) {
-        setState(() {
-          _backgroundFile = file;
-          _backgroundMode = 'fit';
-        });
+        final (normalized, _) = await _normalizeImage(file);
+        if (!mounted) return;
+        setState(() => _backgroundFile = normalized);
+        _setBackgroundMode('fit');
       }
     } catch (error) {
-      if (mounted) _show('Could not set the background: $error');
+      if (mounted) {
+        _show(
+          error is StateError
+              ? error.message
+              : 'Could not set the background. Choose another image.',
+        );
+      }
     }
   }
 
@@ -768,20 +997,12 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
     );
     try {
       await controller.initialize();
-      // Looping is handled inside the trim range by _checkTrim.
+      final trim = MusicTrim(
+        controller.value.duration.inMilliseconds,
+        draft: keepTrimAndDelay ? widget.draft?.settings : null,
+      );
       await controller.setLooping(false);
       await controller.setVolume(_musicVolume);
-      if (!keepTrimAndDelay) {
-        _musicTrimStart = 0;
-        _musicTrimEnd = null;
-        _musicDelay = 0;
-      } else {
-        final duration = controller.value.duration.inMilliseconds / 1000;
-        _musicTrimStart = _musicTrimStart.clamp(0, duration).toDouble();
-        if (_musicTrimEnd != null) {
-          _musicTrimEnd = _musicTrimEnd!.clamp(_musicTrimStart, duration);
-        }
-      }
       if (!mounted) {
         await controller.dispose();
         if (owned) await _delete(file);
@@ -789,8 +1010,12 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
       }
       final previous = _musicPlayer;
       final oldFile = _ownsMusic ? _musicFile : null;
+      previous?.removeListener(_checkMusicPreview);
       setState(() {
-        _musicPlayer = controller;
+        _musicPlayer = controller..addListener(_checkMusicPreview);
+        _musicPreviewPlaying = false;
+        _musicTrim = trim;
+        if (!keepTrimAndDelay) _musicDelay = 0;
         _musicFile = file;
         _musicTitle = title;
         _musicCredit = credit;
@@ -798,10 +1023,6 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
       });
       await previous?.dispose();
       if (oldFile != null && oldFile.path != file.path) await _delete(oldFile);
-      await _syncMusicToVideo();
-      if (_player.value.isPlaying && _musicDelay == 0) {
-        await controller.play();
-      }
     } catch (_) {
       await controller.dispose();
       if (owned) await _delete(file);
@@ -810,9 +1031,12 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
   }
 
   Future<void> _pickMusic({required String source}) async {
-    if (_busy) return;
+    if (_busy || _seeking) return;
+    final resume = _player.value.isPlaying;
     setState(() => _busy = true);
     try {
+      await _pause();
+      if (!mounted) return;
       if (source == 'jiosaavn') {
         final result = await showModalBottomSheet<JioSaavnPickResult>(
           context: context,
@@ -856,12 +1080,16 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
     } catch (error) {
       if (mounted) _show('Could not add music: $error');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+        if (resume) await _play();
+      }
     }
   }
 
   Future<void> _removeMusic() async {
     final controller = _musicPlayer;
+    controller?.removeListener(_checkMusicPreview);
     final file = _ownsMusic ? _musicFile : null;
     setState(() {
       _musicPlayer = null;
@@ -869,8 +1097,7 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
       _musicTitle = null;
       _musicCredit = null;
       _ownsMusic = false;
-      _musicTrimStart = 0;
-      _musicTrimEnd = null;
+      _musicTrim = null;
       _musicDelay = 0;
       _musicPreviewPlaying = false;
     });
@@ -879,10 +1106,8 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
   }
 
   Map<String, dynamic> _draftSettings() => {
-    'start': _trim.start,
-    'end': _trim.end,
-    'segments': _segments.map((s) => [s.start, s.end]).toList(),
-    'transitions': _transitions,
+    'clips': _timeline.save(_draftPaths),
+    'backgroundScale': _backgroundScale,
     'crop': _crop,
     'speed': _speed,
     'originalVolume': _originalVolume,
@@ -891,7 +1116,9 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
     'musicTitle': _musicTitle,
     'musicCredit': _musicCredit,
     'musicTrimStart': _musicTrimStart,
-    'musicTrimEnd': _musicTrimEnd,
+    'musicTrimEnd': _musicTrimEndValue == _musicDuration
+        ? null
+        : _musicTrimEndValue,
     'musicDelay': _musicDelay,
     'filter': _filter,
     'caption': _caption,
@@ -899,9 +1126,15 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
     'captionColor': _captionColor.toARGB32(),
     'captionX': _captionPosition.dx,
     'captionY': _captionPosition.dy,
-    'emoji': _emoji,
-    'emojiX': _emojiPosition.dx,
-    'emojiY': _emojiPosition.dy,
+    'stickers': [
+      for (final sticker in _stickers)
+        {
+          'emoji': sticker.emoji,
+          'x': sticker.position.dx,
+          'y': sticker.position.dy,
+          'scale': sticker.scale,
+        },
+    ],
     'backgroundMode': _backgroundMode,
     'backgroundColor': _backgroundColor.toARGB32(),
     'overlayType': _overlayType,
@@ -946,16 +1179,28 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
       _close();
       return;
     }
+    await saveDraftAndExit();
+  }
+
+  Future<void> saveDraftAndExit() async {
+    if (!_ready || _busy || _seeking) return;
     setState(() => _busy = true);
     try {
+      await _pause();
       await VideoEditorDraft.save(
         video: widget.videoFile,
         settings: _draftSettings(),
+        additionalVideos: _draftPaths.skip(1).map(File.new).toList(),
         music: _musicFile,
         overlay: _overlayFile,
         background: _backgroundFile,
       );
-      if (mounted) _close();
+      if (!mounted) return;
+      if (widget.embedded) {
+        Navigator.of(context).pop();
+      } else {
+        _close();
+      }
     } catch (error) {
       if (mounted) {
         setState(() => _busy = false);
@@ -984,7 +1229,11 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
   Future<VideoEditorResult?> exportForUpload() async {
     if (!_ready) return null;
     _embeddedResult = null;
+    _lastExportError = null;
     await _export();
+    if (_embeddedResult == null && _lastExportError != null) {
+      throw StateError(_lastExportError!);
+    }
     return _embeddedResult;
   }
 
@@ -1006,11 +1255,28 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
   );
 
   Future<File?> _renderStickers() async {
-    if (_caption.trim().isEmpty && _emoji.isEmpty) return null;
-    const width = 540.0;
+    final overlay = _overlayType == 'image' ? _overlayFile : null;
+    if (_caption.trim().isEmpty && _stickers.isEmpty && overlay == null) {
+      return null;
+    }
+    // Cap the rendered layer at 1280px tall so a very tall canvas
+    // cannot exceed GPU texture limits in the native exporter.
+    final width = math.min(540.0, 1280 * _aspect);
     final height = (width / _aspect).round();
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
+    if (overlay != null) {
+      final w = width * _overlayScale;
+      final h = math.min(height.toDouble(), w / _overlayAspect);
+      final x = (_overlayPosition.dx * width - w / 2).clamp(0.0, width - w);
+      final y = (_overlayPosition.dy * height - h / 2).clamp(0.0, height - h);
+      await _paintImage(
+        canvas,
+        overlay,
+        Rect.fromLTWH(x, y, w, h),
+        BoxFit.contain,
+      );
+    }
     void paint(String text, TextStyle style, Offset position) {
       if (text.trim().isEmpty) return;
       final painter = TextPainter(
@@ -1035,11 +1301,13 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
     }
 
     paint(_caption.trim(), _captionStyle(width), _captionPosition);
-    paint(
-      _emoji,
-      const TextStyle(fontSize: width * .16, color: Colors.white),
-      _emojiPosition,
-    );
+    for (final sticker in _stickers) {
+      paint(
+        sticker.emoji,
+        TextStyle(fontSize: width * .16 * sticker.scale),
+        sticker.position,
+      );
+    }
     final picture = recorder.endRecording();
     final image = await picture.toImage(width.toInt(), height);
     picture.dispose();
@@ -1054,50 +1322,64 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
     );
   }
 
+  Future<void> _paintImage(
+    Canvas canvas,
+    File file,
+    Rect rect,
+    BoxFit fit,
+  ) async {
+    final descriptor = await _imageDescriptor(file);
+    try {
+      final maxDimension = math
+          .max(rect.width, rect.height)
+          .clamp(64, 1280)
+          .toDouble();
+      final scale = math.min(
+        1.0,
+        maxDimension / math.max(descriptor.width, descriptor.height),
+      );
+      final codec = await descriptor.instantiateCodec(
+        targetWidth: math.max(1, (descriptor.width * scale).round()),
+        targetHeight: math.max(1, (descriptor.height * scale).round()),
+      );
+      try {
+        final frame = await codec.getNextFrame();
+        try {
+          paintImage(
+            canvas: canvas,
+            rect: rect,
+            image: frame.image,
+            fit: fit,
+            filterQuality: FilterQuality.high,
+          );
+        } finally {
+          frame.image.dispose();
+        }
+      } finally {
+        codec.dispose();
+      }
+    } finally {
+      descriptor.dispose();
+    }
+  }
+
   Future<File?> _renderBackground() async {
     if (_backgroundMode != 'fit') return null;
-    const width = 720.0;
+    final width = math.min(720.0, 1280 * _aspect);
     final height = (width / _aspect).round();
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
+    final rect = Rect.fromLTWH(0, 0, width, height.toDouble());
+    canvas.drawRect(rect, Paint()..color = _backgroundColor);
     if (_backgroundFile != null) {
-      // Re-encode the picked image as a canvas-sized PNG. Gallery and
-      // Pixabay files can be WebP/HEIC or extensionless, which the
-      // native Media3 image input rejects with a PlatformException
-      // ("Could not render the video edits") even though the preview
-      // shows them fine. A decoded, cover-cropped PNG always renders.
-      final bytes = await _backgroundFile!.readAsBytes();
-      final codec = await ui.instantiateImageCodec(bytes);
-      final frame = await codec.getNextFrame();
-      final image = frame.image;
-      final scale = math.max(width / image.width, height / image.height);
-      final drawWidth = image.width * scale;
-      final drawHeight = image.height * scale;
-      canvas.drawImageRect(
-        image,
-        Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
-        Rect.fromLTWH(
-          (width - drawWidth) / 2,
-          (height - drawHeight) / 2,
-          drawWidth,
-          drawHeight,
-        ),
-        Paint()..filterQuality = FilterQuality.high,
-      );
-      image.dispose();
-      codec.dispose();
-    } else {
-      canvas.drawRect(
-        Rect.fromLTWH(0, 0, width, height.toDouble()),
-        Paint()..color = _backgroundColor,
-      );
+      await _paintImage(canvas, _backgroundFile!, rect, BoxFit.cover);
     }
     final picture = recorder.endRecording();
     final image = await picture.toImage(width.toInt(), height);
     picture.dispose();
     final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
     image.dispose();
-    if (bytes == null) return null;
+    if (bytes == null) throw StateError('Could not render the background.');
     final directory = await getTemporaryDirectory();
     return File(
       '${directory.path}/background_${DateTime.now().microsecondsSinceEpoch}.png',
@@ -1108,15 +1390,8 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
 
   Future<void> _export() async {
     if (_busy || !_ready) return;
-    final segments = _segments.isEmpty ? [_trim] : _segments;
-    final start = (segments.first.start * 1000).round();
-    final end = (segments.last.end * 1000).round();
-    final totalMs = segments.fold<int>(
-      0,
-      (sum, s) => sum + ((s.end - s.start) * 1000).round(),
-    );
-    if (totalMs < math.min(500, (_duration * 1000).round())) {
-      _show('Choose a trim range at least half a second long.');
+    if (_seeking || _trimming) {
+      _show('Wait for the current clip to load.');
       return;
     }
     setState(() => _busy = true);
@@ -1126,49 +1401,37 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
       await _pause();
       stickers = await _renderStickers();
       background = await _renderBackground();
+      final delayMs = _musicDelayMs;
+      final includeMusic =
+          _musicFile != null && _musicVolume > 0 && delayMs < _outputDurationMs;
       final output = await VideoEditService().exportEdits(
-        videoFile: widget.videoFile,
-        trimStartMs: start,
-        trimEndMs: end,
-        sourceAspectRatio: _player.value.aspectRatio,
-        maxExportHeight: math.min(
-          _aspect >= 1 ? 720 : 1280,
-          ((_aspect >= 1 ? 1280 : 720) / _aspect).floor(),
-        ),
-        cropAspectRatio: _crop,
-        overlayFile: _overlayFile,
-        overlayType: _overlayType,
+        timeline: _timeline,
+        canvasAspectRatio: _aspect,
+        backgroundScale: _backgroundScale,
+        overlayFile: _overlayType == 'video' ? _overlayFile : null,
+        overlayType: _overlayType == 'video' ? 'video' : null,
+        overlayDurationMs: _overlayPlayer?.value.duration.inMilliseconds,
         overlayX: _overlayPosition.dx,
         overlayY: _overlayPosition.dy,
         overlayScale: _overlayScale,
         speed: _speed,
         originalVolume: _audibleVolume,
         musicVolume: _musicVolume,
-        musicFile: _musicFile,
-        musicTrimStartMs: (_musicTrimStart * 1000).round(),
-        musicTrimEndMs: _musicTrimEnd == null
-            ? null
-            : (_musicTrimEndValue * 1000).round(),
-        musicDelayMs: (_musicDelay * 1000).round(), 
+        musicFile: includeMusic ? _musicFile : null,
+        musicTrimStartMs: _musicTrim?.startMs ?? 0,
+        musicTrimEndMs: _musicTrim?.endMs,
+        musicDelayMs: delayMs,
         stickerFile: stickers,
         backgroundFile: background,
         colorMatrix: _filters[_filter],
-        segments: [
-          for (var i = 0; i < segments.length; i++)
-            (
-              startMs: (segments[i].start * 1000).round(),
-              endMs: (segments[i].end * 1000).round(),
-              transition: i < _transitions.length ? _transitions[i] : 'none',
-            ),
-        ],
       );
       if (mounted) {
-        final musicCredit = _musicVolume > 0 ? _musicCredit : null;
+        final musicCredit = includeMusic ? _musicCredit : null;
         final creditMarker = musicCredit?.indexOf(' (Jamendo,') ?? -1;
         _close(
           VideoEditorResult(
             output,
-            audioTrackName: _musicVolume > 0
+            audioTrackName: includeMusic
                 ? creditMarker >= 0
                       ? musicCredit!.substring(0, creditMarker)
                       : _musicTitle
@@ -1181,9 +1444,18 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
         await _delete(output);
       }
     } catch (error) {
+      _lastExportError = error is PlatformException
+          ? error.message ??
+                'Could not render the video. Check your clips and retry.'
+          : error is StateError
+          ? error.message
+          : 'Could not export edits. Check your clips and retry.';
       if (mounted) {
         setState(() => _busy = false);
-        _show('Could not export edits: $error');
+        debugPrint('Editor export failed: $error');
+        // Embedded upload shows this once through exportForUpload;
+        // showing it here too would hide it behind the progress overlay.
+        if (!widget.embedded) _show(_lastExportError!);
       }
     } finally {
       if (stickers != null) await _delete(stickers);
@@ -1269,21 +1541,28 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
     }
     return LayoutBuilder(
       builder: (context, constraints) {
-        final width = math.min(constraints.maxWidth, 380 * _aspect);
+        final maxHeight = (MediaQuery.sizeOf(context).height * .4).clamp(
+          210.0,
+          380.0,
+        );
+        final width = math.min(constraints.maxWidth, maxHeight * _aspect);
         final size = Size(width, width / _aspect);
         final matrix = _filters[_filter];
-        final base = FittedBox(
-          fit: _backgroundMode == 'fit' ? BoxFit.contain : BoxFit.cover,
-          clipBehavior: Clip.hardEdge,
-          child: SizedBox.fromSize(
-            size: _player.value.size,
-            child: VideoPlayer(_player),
+        final base = Transform.scale(
+          scale: _backgroundMode == 'fit' ? _backgroundScale : 1,
+          child: FittedBox(
+            fit: _backgroundMode == 'fit' ? BoxFit.contain : BoxFit.cover,
+            clipBehavior: Clip.hardEdge,
+            child: SizedBox.fromSize(
+              size: _player.value.size,
+              child: VideoPlayer(_player),
+            ),
           ),
         );
         final overlayWidth = width * _overlayScale;
         final overlayHeight = math.min(
           size.height,
-          overlayWidth / (_overlayPlayer?.value.aspectRatio ?? 1.4),
+          overlayWidth / _overlayAspect,
         );
         return Center(
           child: ClipRRect(
@@ -1295,15 +1574,20 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
                 children: [
                   if (_backgroundMode == 'fit')
                     _backgroundFile != null
-                        ? Image.file(_backgroundFile!, fit: BoxFit.cover)
+                        ? ColoredBox(
+                            color: _backgroundColor,
+                            child: Image.file(
+                              _backgroundFile!,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) =>
+                                  ColoredBox(color: _backgroundColor),
+                            ),
+                          )
                         : ColoredBox(color: _backgroundColor),
                   ValueListenableBuilder<double>(
                     valueListenable: _transitionProgress,
                     builder: (context, progress, child) {
-                      final type =
-                          _currentSegment < _transitions.length
-                          ? _transitions[_currentSegment]
-                          : 'none';
+                      final type = _segments[_currentSegment].transition;
                       var result = child!;
                       if (progress < 1 && type == 'fade') {
                         result = Opacity(opacity: progress, child: result);
@@ -1339,20 +1623,40 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
                       (position) => setState(() => _overlayPosition = position),
                     ),
                   if (_caption.trim().isNotEmpty) _captionLayer(size),
-                  if (_emoji.isNotEmpty)
+                  for (var i = 0; i < _stickers.length; i++)
                     _dragLayer(
-                      _emojiPosition,
+                      _stickers[i].position,
                       size,
-                      width * .24,
-                      width * .21,
-                      Center(
-                        child: Text(
-                          _emoji,
-                          textScaler: TextScaler.noScaling,
-                          style: TextStyle(fontSize: width * .16),
+                      width * .24 * _stickers[i].scale,
+                      width * .21 * _stickers[i].scale,
+                      GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: () => setState(() => _selectedSticker = i),
+                        child: Container(
+                          decoration: _selectedSticker == i
+                              ? BoxDecoration(
+                                  border: Border.all(
+                                    color: Colors.white70,
+                                    width: 1.5,
+                                  ),
+                                  borderRadius: BorderRadius.circular(10),
+                                )
+                              : null,
+                          child: Center(
+                            child: Text(
+                              _stickers[i].emoji,
+                              textScaler: TextScaler.noScaling,
+                              style: TextStyle(
+                                fontSize: width * .16 * _stickers[i].scale,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
-                      (position) => setState(() => _emojiPosition = position),
+                      (position) => setState(() {
+                        _selectedSticker = i;
+                        _stickers[i].position = position;
+                      }),
                     ),
                   Positioned(
                     top: 6,
@@ -1363,7 +1667,7 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
                         tooltip: value.isPlaying
                             ? 'Pause preview'
                             : 'Play preview',
-                        onPressed: _busy
+                        onPressed: _busy || _seeking
                             ? null
                             : (value.isPlaying ? _pause : _play),
                         icon: Icon(
@@ -1386,201 +1690,310 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
     return '${duration.inMinutes}:${(duration.inSeconds % 60).toString().padLeft(2, '0')}';
   }
 
-  Widget _timeline(bool editable) {
-    if (!_ready || _duration <= 0) return const SizedBox.shrink();
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        // Sequential timeline: clips sit back-to-back in export order,
-        // each as wide as its duration. Positioning by source time
-        // made duplicates overlap invisibly and move left/right look
-        // like nothing happened.
-        final durations = [
-          for (final segment in _segments)
-            math.max(0.1, segment.end - segment.start),
-        ];
-        final totalDuration = durations.fold<double>(0, (a, b) => a + b);
-        final offsets = <double>[];
-        var running = 0.0;
-        for (final duration in durations) {
-          offsets.add(running);
-          running += duration;
-        }
-        double xForClip(int index) =>
-            totalDuration <= 0 ? 0 : offsets[index] / totalDuration * width;
-        double widthForClip(int index) => totalDuration <= 0
-            ? width
-            : durations[index] / totalDuration * width;
-        void seekAt(double dx) {
-          if (totalDuration <= 0) return;
-          final timelineSeconds =
-              (dx / width * totalDuration).clamp(0.0, totalDuration);
-          for (var i = 0; i < _segments.length; i++) {
-            if (timelineSeconds <= offsets[i] + durations[i] ||
-                i == _segments.length - 1) {
-              final within = (timelineSeconds - offsets[i]).clamp(
-                0.0,
-                durations[i],
-              );
-              _currentSegment = i;
-              _selectedSegment = i;
-              unawaited(
-                _player.seekTo(
-                  Duration(
-                    milliseconds: ((_segments[i].start + within) * 1000)
-                        .round(),
-                  ),
-                ),
-              );
-              return;
-            }
-          }
-        }
+  double _clipWidth(VideoClip clip) => (clip.lengthMs / 60).clamp(90, 180);
 
-        return GestureDetector(
-          onTapDown: editable ? (d) => seekAt(d.localPosition.dx) : null,
-          onHorizontalDragUpdate: editable
-              ? (d) => seekAt(d.localPosition.dx)
-              : null,
-          child: SizedBox(
-            height: 56,
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(10),
+  void _revealCurrentClip() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_stripController.hasClients) return;
+      final position = _stripController.position;
+      final start = _segments
+          .take(_currentSegment)
+          .fold<double>(0, (offset, clip) => offset + _clipWidth(clip) + 48);
+      final end = start + _clipWidth(_segments[_currentSegment]);
+      if (start >= position.pixels &&
+          end <= position.pixels + position.viewportDimension) {
+        return;
+      }
+      final target = (start + end - position.viewportDimension) / 2;
+      unawaited(
+        _stripController.animateTo(
+          target.clamp(0, position.maxScrollExtent),
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+        ),
+      );
+    });
+  }
+
+  void _scrub(double value) {
+    setState(() => _scrubMs = value);
+    final target = _timeline.locate(value.round());
+    // Avoid stacking decoder seeks. Load a different file on release.
+    if (_scrubSeek != null || _segments[target.index].path != _playerPath) {
+      return;
+    }
+    _scrubSeek = _player
+        .seekTo(Duration(milliseconds: target.sourceMs))
+        .catchError((Object e) => debugPrint('Scrub preview: $e'))
+        .whenComplete(() => _scrubSeek = null);
+  }
+
+  Widget _timelinePanel(bool editable) {
+    final index = _currentSegment;
+    final clip = _segments[index];
+    final total = _timeline.lengthMs;
+    final accent = Theme.of(context).colorScheme.primary;
+    Widget action(IconData icon, String label, VoidCallback? onTap) => Expanded(
+      child: TextButton(
+        style: TextButton.styleFrom(
+          padding: const EdgeInsets.symmetric(vertical: 7),
+        ),
+        onPressed: editable ? onTap : null,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 19),
+            const SizedBox(height: 3),
+            FittedBox(child: Text(label, style: const TextStyle(fontSize: 12))),
+          ],
+        ),
+      ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: ValueListenableBuilder(
+                valueListenable: _player,
+                builder: (context, value, _) {
+                  final position =
+                      _scrubMs ??
+                      _timeline
+                          .positionMs(index, value.position.inMilliseconds)
+                          .toDouble();
+                  return Text(
+                    '${_time(position / 1000 / _speed)} / ${_time(total / 1000 / _speed)}',
+                    style: const TextStyle(
+                      fontFeatures: [ui.FontFeature.tabularFigures()],
                     ),
-                  ),
-                ),
-                for (var i = 0; i < _segments.length; i++)
-                  Positioned(
-                    left: xForClip(i),
-                    width: math.max(4, widthForClip(i) - 2),
-                    top: 6,
-                    bottom: 6,
-                    child: GestureDetector(
-                      onTap: () {
-                        setState(() => _selectedSegment = i);
-                        unawaited(_seekToSegment(i));
-                      },
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: const LinearGradient(
-                              colors: [Color(0xFF3B82F6), Color(0xFF8B5CF6)],
-                            ),
-                            border: Border.all(
-                              color: i == _selectedSegment
-                                  ? Colors.white
-                                  : Colors.transparent,
-                              width: 2,
-                            ),
-                          ),
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              if (_thumbnails[i] != null)
-                                Image.memory(
-                                  _thumbnails[i]!,
-                                  fit: BoxFit.cover,
-                                ),
-                              ColoredBox(
-                                color: Colors.black.withValues(alpha: 0.25),
-                              ),
-                              Center(
-                                child: Text(
-                                  '${i + 1}',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
-                              if (i > 0 &&
-                                  i < _transitions.length &&
-                                  _transitions[i] != 'none')
-                                const Positioned(
-                                  left: 2,
-                                  top: 2,
-                                  child: Icon(
-                                    Icons.auto_awesome,
-                                    color: Colors.amber,
-                                    size: 12,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                // CapCut-style transition diamonds between clips:
-                // tap one to pick Fade, Zoom or Slide for that cut.
-                for (var i = 1; i < _segments.length; i++)
-                  Positioned(
-                    left: xForClip(i) - 11,
-                    top: 17,
-                    child: GestureDetector(
-                      onTap: editable
-                          ? () => _showTransitionPicker(i)
-                          : null,
-                      child: Container(
-                        width: 22,
-                        height: 22,
-                        decoration: BoxDecoration(
-                          color:
-                              i < _transitions.length &&
-                                  _transitions[i] != 'none'
-                              ? const Color(0xFF00E5FF)
-                              : Colors.white,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: Colors.black26),
-                        ),
-                        child: const Icon(
-                          Icons.swap_horiz_rounded,
-                          size: 14,
-                          color: Colors.black87,
-                        ),
-                      ),
-                    ),
-                  ),
-                ValueListenableBuilder(
-                  valueListenable: _player,
-                  builder: (context, value, _) {
-                    final index = _currentSegment.clamp(
-                      0,
-                      _segments.length - 1,
-                    );
-                    final within =
-                        (value.position.inMilliseconds / 1000 -
-                                _segments[index].start)
-                            .clamp(0.0, durations[index]);
-                    final left = totalDuration <= 0
-                        ? 0.0
-                        : (offsets[index] + within) / totalDuration * width;
-                    return Positioned(
-                      left: left - 1,
-                      top: 0,
-                      bottom: 0,
-                      child: Container(width: 2, color: Colors.white),
-                    );
-                  },
-                ),
-              ],
+                  );
+                },
+              ),
             ),
+            IconButton(
+              tooltip: 'Undo clip edit',
+              icon: const Icon(Icons.undo_rounded),
+              onPressed: editable && _undo.isNotEmpty
+                  ? () => _history(redo: false)
+                  : null,
+            ),
+            IconButton(
+              tooltip: 'Redo clip edit',
+              icon: const Icon(Icons.redo_rounded),
+              onPressed: editable && _redo.isNotEmpty
+                  ? () => _history(redo: true)
+                  : null,
+            ),
+            FilledButton.icon(
+              onPressed: editable ? _addClip : null,
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('Add clip'),
+            ),
+          ],
+        ),
+        ValueListenableBuilder(
+          valueListenable: _player,
+          builder: (context, value, _) => Slider(
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+            max: total.toDouble(),
+            value:
+                _scrubMs ??
+                _timeline
+                    .positionMs(index, value.position.inMilliseconds)
+                    .toDouble(),
+            onChangeStart: editable ? (_) => unawaited(_pause()) : null,
+            onChanged: editable ? _scrub : null,
+            onChangeEnd: editable
+                ? (v) {
+                    final target = _timeline.locate(v.round());
+                    setState(() => _scrubMs = null);
+                    unawaited(
+                      _seekToSegment(
+                        target.index,
+                        sourceMs: target.sourceMs,
+                        play: false,
+                      ),
+                    );
+                  }
+                : null,
           ),
-        );
-      },
+        ),
+        SizedBox(
+          height: 68,
+          child: ListView.separated(
+            controller: _stripController,
+            scrollDirection: Axis.horizontal,
+            itemCount: _segments.length,
+            separatorBuilder: (_, i) => SizedBox(
+              width: 48,
+              child: IconButton(
+                tooltip: 'Transition to clip ${i + 2}',
+                onPressed: editable ? () => _showTransitionPicker(i + 1) : null,
+                icon: Icon(
+                  _segments[i + 1].transition == 'none'
+                      ? Icons.swap_horiz_rounded
+                      : Icons.auto_awesome_rounded,
+                  size: 19,
+                ),
+              ),
+            ),
+            itemBuilder: (context, i) {
+              final item = _segments[i];
+              final thumbnail = _thumbnails[(item.path, item.startMs)];
+              return Semantics(
+                selected: index == i,
+                button: true,
+                child: InkWell(
+                  onTap: editable ? () => _seekToSegment(i, play: false) : null,
+                  child: Container(
+                    width: _clipWidth(item),
+                    decoration: BoxDecoration(
+                      color: const Color(0xff25304c),
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(
+                        color: index == i ? accent : Colors.white24,
+                        width: 2,
+                      ),
+                      image: thumbnail == null
+                          ? null
+                          : DecorationImage(
+                              image: MemoryImage(thumbnail),
+                              fit: BoxFit.cover,
+                              colorFilter: const ColorFilter.mode(
+                                Colors.black38,
+                                BlendMode.darken,
+                              ),
+                            ),
+                    ),
+                    child: Stack(
+                      children: [
+                        if (index == i)
+                          Positioned.fill(
+                            child: ValueListenableBuilder(
+                              valueListenable: _player,
+                              builder: (context, value, _) {
+                                final fraction =
+                                    ((value.position.inMilliseconds -
+                                                item.startMs) /
+                                            item.lengthMs)
+                                        .clamp(0.0, 1.0);
+                                return Align(
+                                  alignment: Alignment(fraction * 2 - 1, 0),
+                                  child: const ColoredBox(
+                                    color: Colors.white,
+                                    child: SizedBox(
+                                      width: 2,
+                                      height: double.infinity,
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        Positioned(
+                          bottom: 6,
+                          left: 6,
+                          child: Text(
+                            '${i + 1} · ${(item.lengthMs / 1000 / _speed).toStringAsFixed(1)}s',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                              shadows: [
+                                Shadow(blurRadius: 4, color: Colors.black),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        _toolBar(),
+        if (_tool == 'trim') ...[
+          Row(
+            children: [
+              action(Icons.content_cut, 'Split', _splitAtPlayhead),
+              action(
+                Icons.copy_rounded,
+                'Duplicate',
+                () => _apply(_timeline.duplicate(index), index + 1),
+              ),
+              action(
+                Icons.arrow_back,
+                'Left',
+                index == 0
+                    ? null
+                    : () => _apply(_timeline.move(index, index - 1), index - 1),
+              ),
+              action(
+                Icons.arrow_forward,
+                'Right',
+                index + 1 == _segments.length
+                    ? null
+                    : () => _apply(_timeline.move(index, index + 1), index + 1),
+              ),
+              action(
+                Icons.delete_outline,
+                'Delete',
+                _segments.length == 1
+                    ? null
+                    : () => _apply(
+                        _timeline.remove(index),
+                        math.min(index, _segments.length - 2),
+                      ),
+              ),
+            ],
+          ),
+          Text(
+            'Trim clip ${index + 1} of ${_segments.length}  ·  '
+            '${(clip.startMs / 1000).toStringAsFixed(1)} – ${(clip.endMs / 1000).toStringAsFixed(1)} s',
+          ),
+          RangeSlider(
+            max: clip.durationMs.toDouble(),
+            values: RangeValues(clip.startMs.toDouble(), clip.endMs.toDouble()),
+            onChangeStart: editable
+                ? (_) {
+                    _snapshot();
+                    _trimming = true;
+                    unawaited(_pause());
+                  }
+                : null,
+            onChanged: editable
+                ? (v) {
+                    final start = v.start.round(), end = v.end.round();
+                    if (end - start < math.min(300, clip.durationMs)) return;
+                    setState(
+                      () => _timeline = _timeline.replace(
+                        index,
+                        clip.copyWith(startMs: start, endMs: end),
+                      ),
+                    );
+                  }
+                : null,
+            onChangeEnd: editable
+                ? (_) {
+                    _trimming = false;
+                    unawaited(_loadThumbnails());
+                    unawaited(_seekToSegment(index, play: false));
+                  }
+                : null,
+          ),
+        ],
+      ],
     );
   }
 
   static const _toolForSection = <String, String>{
     'Choose your music · trim & delay': 'music',
-    'Text and stickers': 'text',
+    'Text': 'text',
+    'Stickers': 'sticker',
     'Filters': 'filter',
     'Speed': 'speed',
     'Aspect ratio': 'ratio',
@@ -1591,7 +2004,7 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
   Widget _section(String title, List<Widget> children) {
     // Timeline is always visible; other sections are tool panels
     // that open one at a time from the tool bar.
-    if (title != 'Timeline' && _toolForSection[title] != _tool) {
+    if (_toolForSection[title] != _tool) {
       return const SizedBox.shrink();
     }
     return Padding(
@@ -1609,29 +2022,50 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
 
   Widget _toolBar() {
     const tools = <(String, IconData, String)>[
-      ('trim', Icons.content_cut_rounded, 'Trim'),
+      ('trim', Icons.content_cut_rounded, 'Clips'),
+      ('background', Icons.wallpaper_rounded, 'Background'),
       ('music', Icons.music_note_rounded, 'Music'),
       ('text', Icons.text_fields_rounded, 'Text'),
+      ('sticker', Icons.emoji_emotions_rounded, 'Sticker'),
       ('filter', Icons.auto_fix_high_rounded, 'Filter'),
       ('speed', Icons.speed_rounded, 'Speed'),
       ('ratio', Icons.aspect_ratio_rounded, 'Ratio'),
-      ('background', Icons.wallpaper_rounded, 'Background'),
       ('overlay', Icons.layers_rounded, 'Overlay'),
     ];
-    return Padding(
-      padding: const EdgeInsets.only(top: 14),
+    final accent = Theme.of(context).colorScheme.primary;
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: .05),
+        borderRadius: BorderRadius.circular(12),
+      ),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         child: Row(
           children: [
             for (final (id, icon, label) in tools)
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: ChoiceChip(
-                  avatar: Icon(icon, size: 17),
-                  label: Text(label),
-                  selected: _tool == id,
-                  onSelected: (_) => setState(() => _tool = id),
+              Semantics(
+                selected: id == _tool,
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(64, 54),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    foregroundColor: id == _tool ? accent : Colors.white70,
+                    backgroundColor: id == _tool
+                        ? accent.withValues(alpha: .15)
+                        : null,
+                  ),
+                  onPressed: () => setState(() => _tool = id),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(icon, size: 20),
+                      const SizedBox(height: 2),
+                      Text(label, style: const TextStyle(fontSize: 11)),
+                    ],
+                  ),
                 ),
               ),
           ],
@@ -1640,22 +2074,59 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
     );
   }
 
-  /// Play/pause the added music on its own, from the trim start,
-  /// so it can be heard right after adding.
-  Future<void> _toggleMusicPreview() async {
-    final player = _musicPlayer;
-    if (player == null) return;
-    if (_musicPreviewPlaying) {
-      await player.pause();
-      if (mounted) setState(() => _musicPreviewPlaying = false);
+  void _checkMusicPreview() {
+    final value = _musicPlayer?.value;
+    final trim = _musicTrim;
+    if (!mounted || value == null || trim == null) {
       return;
     }
-    await player.seekTo(
-      Duration(milliseconds: (_musicTrimStart * 1000).round()),
-    );
-    await player.setVolume(_musicVolume);
-    await player.play();
-    if (mounted) setState(() => _musicPreviewPlaying = true);
+    final atEnd =
+        value.isCompleted || value.position.inMilliseconds >= trim.endMs;
+    if (_musicPreviewPlaying && (atEnd || value.hasError)) {
+      unawaited(_stopMusicPreview());
+    } else if (atEnd &&
+        value.isPlaying &&
+        _player.value.isPlaying &&
+        !_seeking &&
+        !_busy &&
+        !_trimming) {
+      // The audio position can advance before the next video position event.
+      unawaited(_syncMusicToVideo());
+    }
+  }
+
+  Future<void> _stopMusicPreview() async {
+    if (mounted && _musicPreviewPlaying) {
+      setState(() => _musicPreviewPlaying = false);
+    }
+    await _musicPlayer?.pause();
+  }
+
+  Future<void> _toggleMusicPreview() async {
+    final player = _musicPlayer;
+    final trim = _musicTrim;
+    if (player == null || trim == null) return;
+    if (_musicPreviewPlaying) {
+      await _stopMusicPreview();
+      return;
+    }
+    await _pause();
+    if (!mounted || player != _musicPlayer) return;
+    try {
+      await player.seekTo(Duration(milliseconds: trim.startMs));
+      if (!mounted ||
+          player != _musicPlayer ||
+          _busy ||
+          _player.value.isPlaying) {
+        return;
+      }
+      setState(() => _musicPreviewPlaying = true);
+      await player.play();
+    } on PlatformException {
+      if (!mounted || player != _musicPlayer) return;
+      setState(() => _musicPreviewPlaying = false);
+      _show('Could not preview the music. Choose the audio file again.');
+    }
   }
 
   Widget _volume(String label, double value, ValueChanged<double>? onChanged) =>
@@ -1675,516 +2146,542 @@ class VideoEditorScreenState extends State<VideoEditorScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final editable = _ready && !_busy;
+    final editable = _ready && !_busy && !_seeking;
     final content = <Widget>[
-            _preview(),
-            _toolBar(),
-            _section('Timeline', [
-              _timeline(editable),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '${_segments.length} clip${_segments.length == 1 ? '' : 's'} · '
-                      '${_time(_trim.start)} to ${_time(_trim.end)}',
-                    ),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: editable ? _splitAtPlayhead : null,
-                    icon: const Icon(Icons.content_cut_rounded, size: 16),
-                    label: const Text('Split'),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    onPressed: editable ? _deleteSelectedSegment : null,
-                    icon: const Icon(Icons.delete_outline_rounded, size: 16),
-                    label: const Text('Delete clip'),
-                  ),
-                ],
+      _preview(),
+      if (_ready) _timelinePanel(editable),
+      _section('Choose your music · trim & delay', [
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Mute original sound'),
+          value: _muted,
+          onChanged: !editable
+              ? null
+              : (muted) {
+                  setState(() => _muted = muted);
+                  _player.setVolume(_audibleVolume);
+                },
+        ),
+        _volume(
+          'Video volume',
+          _originalVolume,
+          !editable || _muted
+              ? null
+              : (volume) {
+                  setState(() => _originalVolume = volume);
+                  _player.setVolume(volume);
+                },
+        ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              onPressed: editable ? () => _pickMusic(source: 'jamendo') : null,
+              icon: const Icon(Icons.library_music_outlined),
+              label: const Text('LinkUp Audio'),
+            ),
+            OutlinedButton.icon(
+              onPressed: editable ? () => _pickMusic(source: 'jiosaavn') : null,
+              icon: const Icon(Icons.music_note_rounded),
+              label: const Text('LinkUp Music'),
+            ),
+            OutlinedButton.icon(
+              onPressed: editable ? () => _pickMusic(source: 'device') : null,
+              icon: const Icon(Icons.folder_open),
+              label: const Text('From device'),
+            ),
+          ],
+        ),
+        if (_musicTitle != null) ...[
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: IconButton.filled(
+              tooltip: _musicPreviewPlaying ? 'Pause music' : 'Play music',
+              onPressed: editable ? _toggleMusicPreview : null,
+              icon: Icon(
+                _musicPreviewPlaying
+                    ? Icons.pause_rounded
+                    : Icons.play_arrow_rounded,
               ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: editable && _selectedSegment > 0
-                        ? () => _moveSelectedSegment(-1)
-                        : null,
-                    icon: const Icon(Icons.arrow_back_rounded, size: 16),
-                    label: const Text('Move left'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed:
-                        editable && _selectedSegment < _segments.length - 1
-                        ? () => _moveSelectedSegment(1)
-                        : null,
-                    icon: const Icon(Icons.arrow_forward_rounded, size: 16),
-                    label: const Text('Move right'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: editable ? _duplicateSelectedSegment : null,
-                    icon: const Icon(Icons.copy_rounded, size: 16),
-                    label: const Text('Duplicate'),
-                  ),
-                ],
+            ),
+            title: Text(_musicTitle!),
+            subtitle: const Text('Tap play to hear the added music'),
+            trailing: IconButton(
+              tooltip: 'Remove music',
+              onPressed: editable ? _removeMusic : null,
+              icon: const Icon(Icons.close),
+            ),
+          ),
+          _volume(
+            'Music volume',
+            _musicVolume,
+            !editable
+                ? null
+                : (volume) {
+                    setState(() => _musicVolume = volume);
+                    _musicPlayer?.setVolume(volume);
+                  },
+          ),
+        ],
+        // Trim audio and delay are right here on the main
+        // screen, under Choose your music. No separate screen
+        // or sheet to open.
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            const Icon(Icons.content_cut_rounded, size: 17),
+            const SizedBox(width: 6),
+            const Text(
+              'Trim audio',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const Spacer(),
+            Text(
+              _musicTitle == null
+                  ? 'Choose music first'
+                  : '${_time(_musicTrimStart)} – ${_time(_musicTrimEndValue)}'
+                        ' of ${_time(_musicDuration)}',
+              style: const TextStyle(fontSize: 12, color: Colors.white70),
+            ),
+          ],
+        ),
+        RangeSlider(
+          values: RangeValues(
+            _musicDuration <= 0
+                ? 0
+                : _musicTrimStart.clamp(0, _musicDuration).toDouble(),
+            _musicDuration <= 0 ? 1 : _musicTrimEndValue,
+          ),
+          max: _musicDuration <= 0 ? 1 : _musicDuration,
+          labels: RangeLabels(
+            _time(_musicTrimStart),
+            _time(_musicTrimEndValue),
+          ),
+          onChangeStart: _musicPreviewPlaying
+              ? (_) => _stopMusicPreview()
+              : null,
+          onChanged: !editable || _musicTrim == null
+              ? null
+              : (values) => setState(() {
+                  _musicTrim = _musicTrim!.select(
+                    (values.start * 1000).round(),
+                    (values.end * 1000).round(),
+                  );
+                }),
+          onChangeEnd: !editable || _musicTitle == null
+              ? null
+              : (_) => _syncMusicToVideo(),
+        ),
+        Row(
+          children: [
+            const Icon(Icons.timer_outlined, size: 17),
+            const SizedBox(width: 6),
+            const Text(
+              'Music delay',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const Spacer(),
+            Text(
+              _musicDelay == 0
+                  ? 'Starts immediately'
+                  : 'Starts after ${_musicDelay.toStringAsFixed(1)}s',
+              style: const TextStyle(fontSize: 12, color: Colors.white70),
+            ),
+          ],
+        ),
+        Slider(
+          value: _musicDelay,
+          max: 10,
+          divisions: 20,
+          label: '${_musicDelay.toStringAsFixed(1)}s',
+          onChanged: !editable || _musicTitle == null
+              ? null
+              : (value) => setState(() => _musicDelay = value),
+          onChangeEnd: !editable || _musicTitle == null
+              ? null
+              : (_) => _syncMusicToVideo(),
+        ),
+        if (_ready && _musicTrim != null && _musicDelayMs >= _outputDurationMs)
+          const Text(
+            'The music starts after the video ends. Reduce the delay to hear it.',
+            style: TextStyle(color: Colors.amber),
+          ),
+        const Text(
+          'Drag Trim audio to choose which part of the song plays. '
+          'Music delay starts the song a few seconds into the video.',
+          style: TextStyle(fontSize: 12, color: Colors.white60),
+        ),
+      ]),
+      _section('Text', [
+        TextFormField(
+          key: ValueKey(_ready),
+          initialValue: _caption,
+          maxLength: 120,
+          enabled: editable,
+          decoration: const InputDecoration(labelText: 'Text on video'),
+          onChanged: (value) => setState(() => _caption = value),
+        ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            for (final font in ['Sans', 'Serif', 'Mono'])
+              ChoiceChip(
+                label: Text(font),
+                selected: _font == font,
+                onSelected: !editable
+                    ? null
+                    : (_) => setState(() => _font = font),
               ),
-              const SizedBox(height: 8),
+            for (final color in [
+              Colors.white,
+              Colors.yellow,
+              Colors.pinkAccent,
+              Colors.cyanAccent,
+            ])
+              ChoiceChip(
+                label: CircleAvatar(backgroundColor: color, radius: 8),
+                tooltip: 'Text color ${color.toARGB32().toRadixString(16)}',
+                selected: _captionColor == color,
+                onSelected: !editable
+                    ? null
+                    : (_) => setState(() => _captionColor = color),
+              ),
+          ],
+        ),
+        if (_caption.isNotEmpty)
+          const Text('Drag the text on the preview to move it.'),
+      ]),
+      _section('Stickers', [
+        const Text(
+          'Tap an emoji to add it. Drag stickers on the preview to move them.',
+          style: TextStyle(fontSize: 12, color: Colors.white60),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 4,
+          runSpacing: 4,
+          children: [
+            for (final emoji in const [
+              '😀',
+              '😂',
+              '🤣',
+              '😍',
+              '🥰',
+              '😎',
+              '🤩',
+              '😭',
+              '😱',
+              '🥳',
+              '😴',
+              '🤔',
+              '👍',
+              '👏',
+              '🙏',
+              '💪',
+              '❤️',
+              '🔥',
+              '✨',
+              '⭐',
+              '🎉',
+              '🎂',
+              '🎁',
+              '🌹',
+              '🍕',
+              '🍔',
+              '☕',
+              '⚽',
+              '🏏',
+              '🎮',
+              '🎵',
+              '🎬',
+              '📸',
+              '🚗',
+              '✈️',
+              '🏠',
+              '🌙',
+              '☀️',
+              '🌈',
+              '💯',
+              '👑',
+              '💎',
+              '🦋',
+              '🐱',
+              '🐶',
+              '🌸',
+              '🍓',
+              '⚡',
+            ])
+              InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: !editable || _stickers.length >= 12
+                    ? null
+                    : () => setState(() {
+                        _stickers.add(
+                          _Sticker(
+                            emoji,
+                            Offset(
+                              .3 + (_stickers.length % 5) * .1,
+                              .35 + (_stickers.length % 4) * .12,
+                            ),
+                          ),
+                        );
+                        _selectedSticker = _stickers.length - 1;
+                      }),
+                child: Container(
+                  width: 44,
+                  height: 44,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: .06),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(emoji, style: const TextStyle(fontSize: 24)),
+                ),
+              ),
+          ],
+        ),
+        if (_selectedSticker != null &&
+            _selectedSticker! < _stickers.length) ...[
+          const SizedBox(height: 10),
+          Row(
+            children: [
               Text(
-                _selectedSegment == 0
-                    ? 'Transition into clip 1 is not used. Select a later clip.'
-                    : 'Transition into clip ${_selectedSegment + 1}',
-                style: const TextStyle(fontSize: 12, color: Colors.white70),
+                _stickers[_selectedSticker!].emoji,
+                style: const TextStyle(fontSize: 22),
               ),
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final transition in ['none', 'fade', 'zoom', 'slide'])
-                    ChoiceChip(
-                      label: Text(
-                        transition[0].toUpperCase() + transition.substring(1),
-                      ),
-                      selected:
-                          _selectedSegment < _transitions.length &&
-                          _transitions[_selectedSegment] == transition,
-                      onSelected: !editable || _selectedSegment == 0
-                          ? null
-                          : (_) {
-                              setState(() {
-                                _syncTransitions();
-                                _transitions = [..._transitions]
-                                  ..[_selectedSegment] = transition;
-                              });
-                              // Play through the cut so the chosen
-                              // transition is visible right away:
-                              // start 1s before the previous clip
-                              // ends and let playback cross into
-                              // this clip.
-                              unawaited(_previewTransition());
-                            },
-                    ),
-                ],
-              ),
-              RangeSlider(
-                values: _trim,
-                max: _ready && _duration > 0 ? _duration : 1,
-                onChanged: !editable
-                    ? null
-                    : (values) => setState(() {
-                        _trim = values;
-                        _segments = [values];
-                        _transitions = ['none'];
-                        _selectedSegment = 0;
-                        _currentSegment = 0;
-                        _thumbnails.clear();
-                      }),
-                onChangeEnd: !editable ? null : (_) => _seekToStart(),
-              ),
-              const Text(
-                'Drag on the timeline to move the playhead. Split cuts the '
-                'clip there; delete removes the selected clip. Changing the '
-                'trim range resets splits.',
-                style: TextStyle(fontSize: 12, color: Colors.white60),
-              ),
-            ]),
-            _section('Choose your music · trim & delay', [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Mute original sound'),
-                value: _muted,
-                onChanged: !editable
-                    ? null
-                    : (muted) {
-                        setState(() => _muted = muted);
-                        _player.setVolume(_audibleVolume);
-                      },
-              ),
-              _volume(
-                'Video volume',
-                _originalVolume,
-                !editable || _muted
-                    ? null
-                    : (volume) {
-                        setState(() => _originalVolume = volume);
-                        _player.setVolume(volume);
-                      },
-              ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: editable
-                        ? () => _pickMusic(source: 'jamendo')
-                        : null,
-                    icon: const Icon(Icons.library_music_outlined),
-                    label: const Text('LinkUp Audio'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: editable
-                        ? () => _pickMusic(source: 'jiosaavn')
-                        : null,
-                    icon: const Icon(Icons.music_note_rounded),
-                    label: const Text('LinkUp Music'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: editable
-                        ? () => _pickMusic(source: 'device')
-                        : null,
-                    icon: const Icon(Icons.folder_open),
-                    label: const Text('From device'),
-                  ),
-                ],
-              ),
-              if (_musicTitle != null) ...[
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: IconButton.filled(
-                    tooltip: _musicPreviewPlaying
-                        ? 'Pause music'
-                        : 'Play music',
-                    onPressed: editable ? _toggleMusicPreview : null,
-                    icon: Icon(
-                      _musicPreviewPlaying
-                          ? Icons.pause_rounded
-                          : Icons.play_arrow_rounded,
-                    ),
-                  ),
-                  title: Text(_musicTitle!),
-                  subtitle: const Text('Tap play to hear the added music'),
-                  trailing: IconButton(
-                    tooltip: 'Remove music',
-                    onPressed: editable ? _removeMusic : null,
-                    icon: const Icon(Icons.close),
-                  ),
-                ),
-                _volume(
-                  'Music volume',
-                  _musicVolume,
-                  !editable
-                      ? null
-                      : (volume) {
-                          setState(() => _musicVolume = volume);
-                          _musicPlayer?.setVolume(volume);
-                        },
-                ),
-              ],
-              // Trim audio and delay are right here on the main
-              // screen, under Choose your music. No separate screen
-              // or sheet to open.
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  const Icon(Icons.content_cut_rounded, size: 17),
-                  const SizedBox(width: 6),
-                  const Text(
-                    'Trim audio',
-                    style: TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  const Spacer(),
-                  Text(
-                    _musicTitle == null
-                        ? 'Choose music first'
-                        : '${_time(_musicTrimStart)} – ${_time(_musicTrimEndValue)}'
-                              ' of ${_time(_musicDuration)}',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: Colors.white70,
-                    ),
-                  ),
-                ],
-              ),
-              RangeSlider(
-                values: RangeValues(
-                  _musicDuration <= 0
-                      ? 0
-                      : _musicTrimStart.clamp(0, _musicDuration).toDouble(),
-                  _musicDuration <= 0 ? 1 : _musicTrimEndValue,
-                ),
-                max: _musicDuration <= 0 ? 1 : _musicDuration,
-                labels: RangeLabels(
-                  _time(_musicTrimStart),
-                  _time(_musicTrimEndValue),
-                ),
-                onChanged: !editable || _musicTitle == null || _musicDuration <= 0
-                    ? null
-                    : (values) => setState(() {
-                        _musicTrimStart = values.start;
-                        _musicTrimEnd = values.end >= _musicDuration - 0.05
-                            ? null
-                            : values.end;
-                      }),
-                onChangeEnd: !editable || _musicTitle == null
-                    ? null
-                    : (_) => _syncMusicToVideo(),
-              ),
-              Row(
-                children: [
-                  const Icon(Icons.timer_outlined, size: 17),
-                  const SizedBox(width: 6),
-                  const Text(
-                    'Music delay',
-                    style: TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  const Spacer(),
-                  Text(
-                    _musicDelay == 0
-                        ? 'Starts immediately'
-                        : 'Starts after ${_musicDelay.toStringAsFixed(1)}s',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: Colors.white70,
-                    ),
-                  ),
-                ],
-              ),
-              Slider(
-                value: _musicDelay,
-                max: 10,
-                divisions: 20,
-                label: '${_musicDelay.toStringAsFixed(1)}s',
-                onChanged: !editable || _musicTitle == null
-                    ? null
-                    : (value) => setState(() => _musicDelay = value),
-                onChangeEnd: !editable || _musicTitle == null
-                    ? null
-                    : (_) => _syncMusicToVideo(),
-              ),
-              const Text(
-                'Drag Trim audio to choose which part of the song plays. '
-                'Music delay starts the song a few seconds into the video.',
-                style: TextStyle(fontSize: 12, color: Colors.white60),
-              ),
-            ]),
-            _section('Text and stickers', [
-              TextFormField(
-                key: ValueKey(_ready),
-                initialValue: _caption,
-                maxLength: 120,
-                enabled: editable,
-                decoration: const InputDecoration(labelText: 'Text on video'),
-                onChanged: (value) => setState(() => _caption = value),
-              ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  for (final font in ['Sans', 'Serif', 'Mono'])
-                    ChoiceChip(
-                      label: Text(font),
-                      selected: _font == font,
-                      onSelected: !editable
-                          ? null
-                          : (_) => setState(() => _font = font),
-                    ),
-                  for (final color in [
-                    Colors.white,
-                    Colors.yellow,
-                    Colors.pinkAccent,
-                    Colors.cyanAccent,
-                  ])
-                    ChoiceChip(
-                      label: CircleAvatar(backgroundColor: color, radius: 8),
-                      tooltip:
-                          'Text color ${color.toARGB32().toRadixString(16)}',
-                      selected: _captionColor == color,
-                      onSelected: !editable
-                          ? null
-                          : (_) => setState(() => _captionColor = color),
-                    ),
-                ],
-              ),
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final emoji in ['✨', '❤️', '🔥', '😂', '👏', '🎬'])
-                    ChoiceChip(
-                      label: Text(emoji),
-                      selected: _emoji == emoji,
-                      onSelected: !editable
-                          ? null
-                          : (selected) =>
-                                setState(() => _emoji = selected ? emoji : ''),
-                    ),
-                ],
-              ),
-              if (_caption.isNotEmpty || _emoji.isNotEmpty)
-                const Text(
-                  'Drag the text or sticker on the preview to move it.',
-                ),
-            ]),
-            _section('Filters', [
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final filter in _filters.keys)
-                    ChoiceChip(
-                      label: Text(filter),
-                      selected: _filter == filter,
-                      onSelected: !editable
-                          ? null
-                          : (_) => setState(() => _filter = filter),
-                    ),
-                ],
-              ),
-            ]),
-            _section('Speed', [
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final speed in [0.5, 1.0, 1.5, 2.0])
-                    ChoiceChip(
-                      label: Text(
-                        '${speed.toStringAsFixed(speed % 1 == 0 ? 0 : 1)}×',
-                      ),
-                      selected: _speed == speed,
-                      onSelected: !editable
-                          ? null
-                          : (_) async {
-                              setState(() => _speed = speed);
-                              await _player.setPlaybackSpeed(speed);
-                              await _seekToStart();
-                            },
-                    ),
-                ],
-              ),
-            ]),
-            _section('Aspect ratio', [
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final (name, crop) in _cropRatios)
-                    ChoiceChip(
-                      label: Text(name),
-                      selected: _crop == crop,
-                      onSelected: !editable
-                          ? null
-                          : (_) => setState(() => _crop = crop),
-                    ),
-                ],
-              ),
-            ]),
-            _section('Background', [
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  ChoiceChip(
-                    label: const Text('Fill frame'),
-                    selected: _backgroundMode == 'fill',
-                    onSelected: !editable
-                        ? null
-                        : (_) => setState(() => _backgroundMode = 'fill'),
-                  ),
-                  ChoiceChip(
-                    label: const Text('Fit with background'),
-                    selected: _backgroundMode == 'fit',
-                    onSelected: !editable
-                        ? null
-                        : (_) => setState(() => _backgroundMode = 'fit'),
-                  ),
-                ],
-              ),
-              if (_backgroundMode == 'fit') ...[
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final color in [
-                      Colors.black,
-                      Colors.white,
-                      const Color(0xFF081226),
-                      const Color(0xFF7F1D3A),
-                      const Color(0xFF14532D),
-                    ])
-                      ChoiceChip(
-                        label: CircleAvatar(backgroundColor: color, radius: 9),
-                        selected:
-                            _backgroundFile == null &&
-                            _backgroundColor == color,
-                        onSelected: !editable
-                            ? null
-                            : (_) => setState(() {
-                                _backgroundColor = color;
-                                _backgroundFile = null;
-                              }),
-                      ),
-                    OutlinedButton.icon(
-                      onPressed: editable
-                          ? () => _pickBackgroundImage(pixabay: true)
-                          : null,
-                      icon: const Icon(Icons.image_search_rounded, size: 17),
-                      label: const Text('LinkUp Image background'),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: editable
-                          ? () => _pickBackgroundImage(pixabay: false)
-                          : null,
-                      icon: const Icon(Icons.photo_library_outlined, size: 17),
-                      label: const Text('Device image'),
-                    ),
-                    if (_backgroundFile != null)
-                      IconButton(
-                        tooltip: 'Remove background image',
-                        onPressed: !editable
-                            ? null
-                            : () => setState(() => _backgroundFile = null),
-                        icon: const Icon(Icons.delete_outline),
-                      ),
-                  ],
-                ),
-                const Text(
-                  'The whole video fits inside the frame over this background.',
-                  style: TextStyle(fontSize: 12, color: Colors.white60),
-                ),
-              ],
-            ]),
-            _section('Image or video overlay', [
-              Wrap(
-                spacing: 8,
-                children: [
-                  OutlinedButton(
-                    onPressed: editable ? () => _pickOverlay(false) : null,
-                    child: const Text('Add image'),
-                  ),
-                  OutlinedButton(
-                    onPressed: editable ? () => _pickOverlay(true) : null,
-                    child: const Text('Add video'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: editable ? _pickPixabayOverlay : null,
-                    icon: const Icon(Icons.image_search_rounded, size: 17),
-                    label: const Text('LinkUp Image'),
-                  ),
-                  if (_overlayFile != null)
-                    IconButton(
-                      tooltip: 'Remove overlay',
-                      onPressed: !editable
-                          ? null
-                          : () {
-                              final controller = _overlayPlayer;
-                              setState(() {
-                                _overlayPlayer = null;
-                                _overlayFile = null;
-                                _overlayType = null;
-                              });
-                              unawaited(controller?.dispose());
-                            },
-                      icon: const Icon(Icons.delete_outline),
-                    ),
-                ],
-              ),
-              if (_overlayFile != null)
-                Slider(
-                  value: _overlayScale,
-                  min: .12,
-                  max: .5,
+              const SizedBox(width: 8),
+              const Text('Size'),
+              Expanded(
+                child: Slider(
+                  value: _stickers[_selectedSticker!].scale,
+                  min: .4,
+                  max: 2.5,
                   onChanged: !editable
                       ? null
-                      : (value) => setState(() => _overlayScale = value),
+                      : (value) => setState(
+                          () => _stickers[_selectedSticker!].scale = value,
+                        ),
                 ),
-            ]),
+              ),
+              IconButton(
+                tooltip: 'Remove sticker',
+                onPressed: !editable
+                    ? null
+                    : () => setState(() {
+                        _stickers.removeAt(_selectedSticker!);
+                        _selectedSticker = _stickers.isEmpty
+                            ? null
+                            : _stickers.length - 1;
+                      }),
+                icon: const Icon(Icons.delete_outline_rounded),
+              ),
+            ],
+          ),
+        ],
+        if (_stickers.isNotEmpty)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: !editable
+                  ? null
+                  : () => setState(() {
+                      _stickers.clear();
+                      _selectedSticker = null;
+                    }),
+              icon: const Icon(Icons.clear_all_rounded, size: 18),
+              label: const Text('Remove all stickers'),
+            ),
+          ),
+      ]),
+      _section('Filters', [
+        Wrap(
+          spacing: 8,
+          children: [
+            for (final filter in _filters.keys)
+              ChoiceChip(
+                label: Text(filter),
+                selected: _filter == filter,
+                onSelected: !editable
+                    ? null
+                    : (_) => setState(() => _filter = filter),
+              ),
+          ],
+        ),
+      ]),
+      _section('Speed', [
+        Wrap(
+          spacing: 8,
+          children: [
+            for (final speed in [0.5, 1.0, 1.5, 2.0])
+              ChoiceChip(
+                label: Text(
+                  '${speed.toStringAsFixed(speed % 1 == 0 ? 0 : 1)}×',
+                ),
+                selected: _speed == speed,
+                onSelected: !editable
+                    ? null
+                    : (_) async {
+                        setState(() => _speed = speed);
+                        await _player.setPlaybackSpeed(speed);
+                        await _seekToSegment(0, play: _player.value.isPlaying);
+                      },
+              ),
+          ],
+        ),
+      ]),
+      _section('Aspect ratio', [
+        Wrap(
+          spacing: 8,
+          children: [
+            for (final (name, crop) in _cropRatios)
+              ChoiceChip(
+                label: Text(name),
+                selected: _crop == crop,
+                onSelected: !editable
+                    ? null
+                    : (_) => setState(() => _crop = crop),
+              ),
+          ],
+        ),
+      ]),
+      _section('Background', [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            ChoiceChip(
+              label: const Text('Fill frame'),
+              selected: _backgroundMode == 'fill',
+              onSelected: !editable ? null : (_) => _setBackgroundMode('fill'),
+            ),
+            ChoiceChip(
+              label: const Text('Fit with background'),
+              selected: _backgroundMode == 'fit',
+              onSelected: !editable ? null : (_) => _setBackgroundMode('fit'),
+            ),
+          ],
+        ),
+        if (_backgroundMode == 'fit') ...[
+          Row(
+            children: [
+              const Text('Video size'),
+              Expanded(
+                child: Slider(
+                  min: .4,
+                  max: 1,
+                  divisions: 60,
+                  value: _backgroundScale,
+                  onChanged: editable
+                      ? (v) => setState(() => _backgroundScale = v)
+                      : null,
+                ),
+              ),
+              Text('${(_backgroundScale * 100).round()}%'),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final color in [
+                Colors.black,
+                Colors.white,
+                const Color(0xFF081226),
+                const Color(0xFF7F1D3A),
+                const Color(0xFF14532D),
+              ])
+                ChoiceChip(
+                  label: CircleAvatar(backgroundColor: color, radius: 9),
+                  selected:
+                      _backgroundFile == null && _backgroundColor == color,
+                  onSelected: !editable
+                      ? null
+                      : (_) {
+                          setState(() {
+                            _backgroundColor = color;
+                            _backgroundFile = null;
+                          });
+                          _setBackgroundMode('fit');
+                        },
+                ),
+              OutlinedButton.icon(
+                onPressed: editable
+                    ? () => _pickBackgroundImage(pixabay: true)
+                    : null,
+                icon: const Icon(Icons.image_search_rounded, size: 17),
+                label: const Text('LinkUp Image background'),
+              ),
+              OutlinedButton.icon(
+                onPressed: editable
+                    ? () => _pickBackgroundImage(pixabay: false)
+                    : null,
+                icon: const Icon(Icons.photo_library_outlined, size: 17),
+                label: const Text('Device image'),
+              ),
+              if (_backgroundFile != null)
+                IconButton(
+                  tooltip: 'Remove background image',
+                  onPressed: !editable
+                      ? null
+                      : () => setState(() => _backgroundFile = null),
+                  icon: const Icon(Icons.delete_outline),
+                ),
+            ],
+          ),
+          const Text(
+            'Resize the video to reveal more of your background.',
+            style: TextStyle(fontSize: 12, color: Colors.white60),
+          ),
+        ],
+      ]),
+      _section('Image or video overlay', [
+        Wrap(
+          spacing: 8,
+          children: [
+            OutlinedButton(
+              onPressed: editable ? () => _pickOverlay(false) : null,
+              child: const Text('Add image'),
+            ),
+            OutlinedButton(
+              onPressed: editable ? () => _pickOverlay(true) : null,
+              child: const Text('Add video'),
+            ),
+            OutlinedButton.icon(
+              onPressed: editable ? _pickPixabayOverlay : null,
+              icon: const Icon(Icons.image_search_rounded, size: 17),
+              label: const Text('LinkUp Image'),
+            ),
+            if (_overlayFile != null)
+              IconButton(
+                tooltip: 'Remove overlay',
+                onPressed: !editable
+                    ? null
+                    : () {
+                        final controller = _overlayPlayer;
+                        setState(() {
+                          _overlayPlayer = null;
+                          _overlayFile = null;
+                          _overlayType = null;
+                        });
+                        unawaited(controller?.dispose());
+                      },
+                icon: const Icon(Icons.delete_outline),
+              ),
+          ],
+        ),
+        if (_overlayFile != null)
+          Slider(
+            value: _overlayScale,
+            min: .12,
+            max: .5,
+            onChanged: !editable
+                ? null
+                : (value) => setState(() => _overlayScale = value),
+          ),
+      ]),
     ];
     if (widget.embedded) {
       // Main upload screen: everything inline, one scroll, no

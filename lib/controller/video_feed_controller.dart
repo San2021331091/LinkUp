@@ -19,7 +19,9 @@ import 'package:vibely/services/recommendation_service.dart';
 import 'package:vibely/services/recommendation_weights_service.dart';
 
 class VideoFeedController extends GetxController {
-  VideoFeedController({this.autoFetch = true});
+  VideoFeedController({this.autoFetch = true, this.loadVideos});
+
+  final Future<List<Video>> Function()? loadVideos;
 
   final bool autoFetch;
 
@@ -35,6 +37,8 @@ class VideoFeedController extends GetxController {
 
   void removeDeletedVideo(String id) {
     _deletedVideoIds.add(id);
+    _pendingNewVideoIds.remove(id);
+    pendingNewVideoCount.value = _pendingNewVideoIds.length;
     if (_pinnedForYouVideo?.id == id) _pinnedForYouVideo = null;
     forYouVideos.removeWhere((video) => video.id == id);
     followingVideos.removeWhere((video) => video.id == id);
@@ -69,25 +73,64 @@ class VideoFeedController extends GetxController {
   final RxInt forYouFeedSession = 0.obs;
   bool _fetchingForYou = false;
 
-  /// Video opened from a shared/deep link (or profile/notification).
-  /// It stays pinned at the front of For You across the initial feed
-  /// load and manual refreshes, so a refresh can never replace the
-  /// linked video with the latest upload. The pin is released as soon
-  /// as the viewer scrolls away from it (see [onForYouPageChanged]),
-  /// after which refresh behaves normally (newest first).
+  // Explicit navigation takes precedence over background loads. A swipe
+  // or a successful manual refresh releases the current selection.
   Video? _pinnedForYouVideo;
   String? get pinnedForYouVideoId => _pinnedForYouVideo?.id;
+  int _request = 0;
+  int _followingRequest = 0;
+  final _recent = <String>{};
+  late final Future<void> _historyReady = _restoreRecent();
 
-  /// Priority requested while a fetch was already running (e.g. a
-  /// fresh upload). Applied when that fetch lands instead of being
-  /// dropped, which previously let the newest upload take page 0.
-  String? _pendingPriorityVideoId;
+  Future<void> _restoreRecent() async {
+    final uid = _currentUserId;
+    if (uid.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList('feed_recent_$uid') ?? const <String>[];
+      final newer = _recent.toSet();
+      _recent
+        ..clear()
+        ..addAll(saved.where((id) => !newer.contains(id)))
+        ..addAll(newer);
+      while (_recent.length > 1000) {
+        _recent.remove(_recent.first);
+      }
+    } catch (error) {
+      debugPrint('Could not restore recent posts: $error');
+    }
+  }
+
+  // A short appearance should affect refresh order without inflating views.
+  void _remember(String? id) {
+    if (id == null || id.isEmpty) return;
+    _recent
+      ..remove(id)
+      ..add(id);
+    while (_recent.length > 1000) {
+      _recent.remove(_recent.first);
+    }
+    final uid = _currentUserId;
+    if (uid.isEmpty) return;
+    unawaited(() async {
+      try {
+        await _historyReady;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setStringList('feed_recent_$uid', _recent.toList());
+      } catch (error) {
+        debugPrint('Could not save recent posts: $error');
+      }
+    }());
+  }
 
   /// New videos that arrived while watching. They are NOT inserted into
   /// the feed automatically (no auto refresh); the refresh button shows
   /// this count and only tapping it loads them, newest first.
   final RxInt pendingNewVideoCount = 0.obs;
-  final Set<String> _pendingNewVideoIds = {};
+  // Discovery time lets a completed refresh drop stale badge entries
+  // (deleted or no longer visible) without losing uploads that arrived
+  // while that refresh query was still in flight.
+  final Map<String, DateTime> _pendingNewVideoIds = {};
 
   // Engagement and user caches.
   final RxSet<String> likedVideos = <String>{}.obs;
@@ -109,7 +152,6 @@ class VideoFeedController extends GetxController {
     _restoreLikedVideos();
     if (autoFetch) {
       _subscribeToVideoInserts();
-      fetchFollowingIds();
       fetchVideos();
     }
   }
@@ -159,10 +201,51 @@ class VideoFeedController extends GetxController {
     final video = Video.fromJson(record);
     final id = video.id;
     if (id == null || id.isEmpty || _deletedVideoIds.contains(id)) return;
+    // Your own upload is prioritized by the upload flow itself; it
+    // should not also appear as a waiting-new-video badge.
+    if (_currentUserId.isNotEmpty && video.userId == _currentUserId) return;
     if (forYouVideos.any((current) => current.id == id)) return;
 
-    if (_pendingNewVideoIds.add(id)) {
+    if (!_pendingNewVideoIds.containsKey(id)) {
+      _pendingNewVideoIds[id] = DateTime.now();
       pendingNewVideoCount.value = _pendingNewVideoIds.length;
+    }
+  }
+
+  /// Badge-only check for when realtime is unavailable (for example
+  /// the videos table is not in the realtime publication). This never
+  /// inserts or reorders the feed: new posts still wait for the
+  /// refresh button, exactly as with a realtime insert.
+  Future<void> checkPendingNewVideos() async {
+    final client = _client;
+    if (client == null || !_hasLoadedForYou || _fetchingForYou) return;
+    try {
+      final rows = await client
+          .from('videos')
+          .select('id, user_id')
+          .order('created_at', ascending: false)
+          .limit(50);
+      final known = forYouVideos.map((video) => video.id).toSet();
+      var changed = false;
+      for (final row in rows as List) {
+        final record = Map<String, dynamic>.from(row as Map);
+        final id = record['id']?.toString();
+        if (id == null ||
+            id.isEmpty ||
+            known.contains(id) ||
+            _deletedVideoIds.contains(id) ||
+            record['user_id']?.toString() == _currentUserId ||
+            _pendingNewVideoIds.containsKey(id)) {
+          continue;
+        }
+        _pendingNewVideoIds[id] = DateTime.now();
+        changed = true;
+      }
+      if (changed) {
+        pendingNewVideoCount.value = _pendingNewVideoIds.length;
+      }
+    } catch (error) {
+      debugPrint('New-video badge check failed: $error');
     }
   }
 
@@ -215,24 +298,28 @@ class VideoFeedController extends GetxController {
     // (started in onInit) checks the pin when it assigns its results,
     // so it can no longer overwrite this video with the newest upload.
     _pinnedForYouVideo = video;
-    forYouVideos.removeWhere((current) => current.id == id);
-    forYouVideos.insert(0, video);
+    _remember(id);
+    _pendingNewVideoIds.remove(id);
+    pendingNewVideoCount.value = _pendingNewVideoIds.length;
+    forYouVideos.assignAll([video, ...forYouVideos.where((v) => v.id != id)]);
     forYouPageIndex.value = 0;
     forYouFeedSession.value++;
     isExternallyPaused.value = false;
     unawaited(_prefetchUsersForVideos([video]));
     if (!_hasLoadedForYou) {
       // Fill the rest of the feed behind the opened video.
-      unawaited(fetchVideos(forceRefresh: true, prioritizeVideoId: id));
+      unawaited(fetchVideos());
     }
   }
 
   /// PageView page changed in For You. Scrolling away from the pinned
   /// (linked) video releases the pin, so a later manual refresh goes
-  /// back to the normal newest-first feed instead of always returning
+  /// back to recommendations instead of always returning
   /// to the linked video.
   void onForYouPageChanged(int index) {
+    if (index < 0 || index >= forYouVideos.length) return;
     forYouPageIndex.value = index;
+    _remember(forYouVideos[index].id);
     if (index > 0) _pinnedForYouVideo = null;
   }
 
@@ -267,16 +354,27 @@ class VideoFeedController extends GetxController {
     required Set<String> seenIds,
     required Set<String> pendingNewIds,
     String? currentId,
+    Iterable<String> leastRecentFirst = const [],
   }) {
-    if (ranked.length < 2) return ranked;
+    final recency = {for (final (i, id) in leastRecentFirst.indexed) id: i};
+    final ids = <String>{};
+    final urls = <String>{};
     final pending = <Video>[];
     final unseen = <Video>[];
     final seen = <Video>[];
     for (final video in ranked) {
       final id = video.id;
-      if (id != null && pendingNewIds.contains(id)) {
+      if (id == null || id.isEmpty || !ids.add(id)) continue;
+      // The same upload can exist as duplicate rows; showing the same
+      // file again under another id is what makes a few videos feel
+      // like they are coming back constantly.
+      final url = video.videoUrl?.trim() ?? '';
+      if (url.isNotEmpty && !urls.add(url)) continue;
+      if (pendingNewIds.contains(id) && id != currentId) {
         pending.add(video);
-      } else if (id != null && (seenIds.contains(id) || id == currentId)) {
+      } else if (seenIds.contains(id) ||
+          recency.containsKey(id) ||
+          id == currentId) {
         seen.add(video);
       } else {
         unseen.add(video);
@@ -290,7 +388,26 @@ class VideoFeedController extends GetxController {
       if (bDate == null) return -1;
       return bDate.compareTo(aDate);
     });
-    final rotated = [...pending, ...unseen, ...seen];
+    if (recency.isNotEmpty) {
+      seen.sort((a, b) => (recency[a.id] ?? -1).compareTo(recency[b.id] ?? -1));
+    }
+    // Spread creators through the unseen block so one prolific creator
+    // does not fill the first screenful after every refresh. Rank
+    // order is otherwise preserved.
+    final diversified = <Video>[];
+    final remaining = [...unseen];
+    String? lastCreator = pending.isEmpty ? null : pending.last.userId;
+    while (remaining.isNotEmpty) {
+      var pick = remaining.indexWhere(
+        (video) => video.userId == null || video.userId != lastCreator,
+      );
+      if (pick < 0) pick = 0;
+      final video = remaining.removeAt(pick);
+      diversified.add(video);
+      lastCreator = video.userId;
+    }
+    final rotated = [...pending, ...diversified, ...seen];
+    if (rotated.length < 2) return rotated;
     if (rotated.first.id == currentId && rotated.length > 1) {
       // Everything was already seen: move the front video back so
       // refresh still lands on something different.
@@ -303,65 +420,51 @@ class VideoFeedController extends GetxController {
   // FETCH ALL VIDEOS (FOR YOU)
   // ============================================================
 
-  /// Fetch videos newest-first (later uploads first), optionally showing
-  /// one opened/freshly uploaded video at the very front. This runs on
-  /// first load and when the user taps the refresh button — never as an
-  /// automatic refresh while watching.
+  /// New posts wait for a manual refresh. A later link takes precedence
+  /// over any earlier refresh or upload that is still in flight.
   Future<void> fetchVideos({
     bool forceRefresh = false,
     String? prioritizeVideoId,
     bool manualRefresh = false,
   }) async {
-    // A deliberate pull/tap refresh releases the shared-link pin and
-    // rotates the feed; only automatic loads keep the linked video
-    // pinned in front.
-    final isManualRefresh =
-        manualRefresh && _hasLoadedForYou && prioritizeVideoId == null;
-    final currentFrontId = forYouVideos.isEmpty
-        ? null
-        : forYouVideos[min(forYouPageIndex.value, forYouVideos.length - 1)].id;
-    if (isManualRefresh) _pinnedForYouVideo = null;
-    if (!forceRefresh && _hasLoadedForYou && forYouVideos.isNotEmpty) {
+    if (!forceRefresh &&
+        !manualRefresh &&
+        prioritizeVideoId == null &&
+        (_fetchingForYou || (_hasLoadedForYou && forYouVideos.isNotEmpty))) {
       return;
     }
-    // A second fetch racing the first would reshuffle the feed and could
-    // move a just-opened video away from the front. Remember any
-    // priority instead of dropping it: the running fetch applies it
-    // (or the pinned linked video) when its results land.
-    if (_fetchingForYou) {
-      if (prioritizeVideoId != null) {
-        _pendingPriorityVideoId = prioritizeVideoId;
-      }
-      return;
-    }
-
     final client = _client;
-    if (client == null) return;
-
+    final loader = loadVideos;
+    if (client == null && loader == null) return;
+    final request = ++_request;
+    final fetchStartedAt = DateTime.now();
+    final session = forYouFeedSession.value;
+    final hadFeed = _hasLoadedForYou;
     _fetchingForYou = true;
     try {
       isLoadingForYou.value = true;
       forYouError.value = null;
-      // Trained weights if GitHub Actions has published them;
-      // hand-set fallback otherwise. Loaded beside the video query.
-      final weightsFuture = RecommendationWeightsService.load();
-
-      final response = await client
-          .from('videos')
-          .select()
-          .order('created_at', ascending: false);
-
-      var videoList = (response as List)
-          .map((e) => Video.fromJson(e))
-          .where((video) => !_deletedVideoIds.contains(video.id))
+      final weightsFuture = client == null
+          ? Future.value(RecommendationWeights.initial)
+          : RecommendationWeightsService.load();
+      final following = fetchFollowingIds();
+      final history = _historyReady;
+      var videoList = loader != null
+          ? await loader()
+          : (await client!
+                    .from('videos')
+                    .select()
+                    .order('created_at', ascending: false))
+                .map(Video.fromJson)
+                .toList();
+      await following;
+      await history;
+      final weights = await weightsFuture;
+      if (request != _request || isClosed) return;
+      videoList = videoList
+          .where((v) => !_deletedVideoIds.contains(v.id))
           .toList();
 
-      // For You is a recommendation feed (TikTok/Reels style): freshness
-      // (date) weighs most so later uploads surface first, then likes/
-      // comments per view, view count, following, and affinity for
-      // creators/hashtags this viewer liked before. Deterministic —
-      // no shuffle, and it only re-ranks on load/refresh-button tap.
-      await fetchFollowingIds();
       final likedCreatorCounts = <String, int>{};
       final likedHashtagCounts = <String, int>{};
       for (final video in videoList) {
@@ -375,7 +478,6 @@ class VideoFeedController extends GetxController {
           likedHashtagCounts[tag] = (likedHashtagCounts[tag] ?? 0) + 1;
         }
       }
-      final weights = await weightsFuture;
       videoList = RecommendationService(weights: weights).rank(
         videoList,
         followingIds: followingUserIds.toSet(),
@@ -383,48 +485,63 @@ class VideoFeedController extends GetxController {
         likedHashtagCounts: likedHashtagCounts,
         seenVideoIds: viewedVideos.toSet(),
       );
-      if (isManualRefresh) {
-        videoList = rotateForRefresh(
-          videoList,
-          seenIds: viewedVideos.toSet(),
-          pendingNewIds: {..._pendingNewVideoIds},
-          currentId: currentFrontId,
-        );
+      final openedDuringFetch = session != forYouFeedSession.value;
+      final manual = manualRefresh && !openedDuringFetch;
+      final currentId = forYouVideos.isEmpty
+          ? null
+          : forYouVideos[forYouPageIndex.value.clamp(
+                  0,
+                  forYouVideos.length - 1,
+                )]
+                .id;
+      if (manual) {
+        _pinnedForYouVideo = null;
+        _remember(currentId);
       }
-      // Decide priority at landing time, not fetch start: a shared
-      // link may have pinned its video while this fetch was running,
-      // and a manual refresh must keep that linked video first rather
-      // than showing the last uploaded video.
-      final priorityId =
-          prioritizeVideoId ??
-          _pendingPriorityVideoId ??
-          _pinnedForYouVideo?.id;
-      videoList = prioritizeVideo(
+      final pin = _pinnedForYouVideo;
+      final priority =
+          pin?.id ?? (openedDuringFetch ? null : prioritizeVideoId);
+      videoList = rotateForRefresh(
         videoList,
-        priorityId,
-        pinnedVideo: _pinnedForYouVideo,
+        seenIds: viewedVideos.toSet(),
+        pendingNewIds: _pendingNewVideoIds.keys.toSet(),
+        leastRecentFirst: _recent,
+        currentId: manual ? currentId : null,
       );
-      if (_pendingPriorityVideoId == priorityId) {
-        _pendingPriorityVideoId = null;
+      final fetchedIds = videoList.map((v) => v.id).toSet();
+      _pendingNewVideoIds.removeWhere(
+        (id, discoveredAt) =>
+            fetchedIds.contains(id) || !discoveredAt.isAfter(fetchStartedAt),
+      );
+      pendingNewVideoCount.value = _pendingNewVideoIds.length;
+      prioritizeVideo(videoList, priority, pinnedVideo: pin);
+
+      if ((openedDuringFetch || !hadFeed) &&
+          forYouPageIndex.value > 0 &&
+          !manual) {
+        // The viewer already swiped away while a linked post was loading.
+        final existing = forYouVideos.map((v) => v.id).toSet();
+        forYouVideos.addAll(videoList.where((v) => !existing.contains(v.id)));
+      } else {
+        forYouVideos.assignAll(videoList);
+        forYouPageIndex.value = 0;
+        if (videoList.isNotEmpty) _remember(videoList.first.id);
+        if (pin == null && (manual || priority != null)) {
+          forYouFeedSession.value++;
+        }
       }
-
-      forYouVideos.assignAll(videoList);
-      forYouPageIndex.value = 0;
       _hasLoadedForYou = true;
-      _pendingNewVideoIds.clear();
-      pendingNewVideoCount.value = 0;
-
-      await Future.wait([
-        fetchFollowingIds(),
-        _prefetchUsersForVideos(videoList),
-      ]);
+      unawaited(_prefetchUsersForVideos(videoList));
     } catch (e) {
+      if (request != _request || isClosed) return;
       debugPrint("Video Fetch Error: $e");
       forYouError.value =
           "Couldn't load videos. Tap the refresh button to retry.";
     } finally {
-      _fetchingForYou = false;
-      isLoadingForYou.value = false;
+      if (request == _request && !isClosed) {
+        _fetchingForYou = false;
+        isLoadingForYou.value = false;
+      }
     }
   }
 
@@ -590,10 +707,7 @@ class VideoFeedController extends GetxController {
     for (var start = 0; start < ids.length; start += chunkSize) {
       final chunk = ids.sublist(start, min(start + chunkSize, ids.length));
       try {
-        final rows = await client
-            .from('users')
-            .select()
-            .inFilter('uid', chunk);
+        final rows = await client.from('users').select().inFilter('uid', chunk);
         for (final row in rows as List) {
           final user = User.fromMap(Map<String, dynamic>.from(row as Map));
           final uid = user.uid;
@@ -647,11 +761,7 @@ class VideoFeedController extends GetxController {
   /// (recommendation/train_recommendation.py). Best-effort: if the
   /// video_interactions table has not been created yet, this silently
   /// does nothing and never breaks playback or liking.
-  void _logInteraction(
-    String videoId,
-    String action, {
-    double? watchSeconds,
-  }) {
+  void _logInteraction(String videoId, String action, {double? watchSeconds}) {
     final client = _client;
     final uid = _currentUserId;
     if (client == null || uid.isEmpty || videoId.isEmpty) return;
@@ -709,10 +819,7 @@ class VideoFeedController extends GetxController {
         findVideoById(videoId, isFollowingFeed: false) ??
         findVideoById(videoId, isFollowingFeed: true);
     final newShares = (current?.sharesCount ?? 0) + 1;
-    _updateVideoInBothFeeds(
-      videoId,
-      (v) => v.copyWith(sharesCount: newShares),
-    );
+    _updateVideoInBothFeeds(videoId, (v) => v.copyWith(sharesCount: newShares));
     final client = _client;
     if (client == null) return;
     try {
@@ -775,10 +882,7 @@ class VideoFeedController extends GetxController {
       _logInteraction(videoId, 'like');
     }
 
-    _updateVideoInBothFeeds(
-      videoId,
-      (v) => v.copyWith(likesCount: newLikes),
-    );
+    _updateVideoInBothFeeds(videoId, (v) => v.copyWith(likesCount: newLikes));
     _persistLikedVideos();
 
     final client = _client;
@@ -834,10 +938,7 @@ class VideoFeedController extends GetxController {
       } else {
         likedVideos.remove(videoId);
       }
-      _updateVideoInBothFeeds(
-        videoId,
-        (v) => v.copyWith(likesCount: oldLikes),
-      );
+      _updateVideoInBothFeeds(videoId, (v) => v.copyWith(likesCount: oldLikes));
       _persistLikedVideos();
     }
   }
@@ -919,10 +1020,7 @@ class VideoFeedController extends GetxController {
 
     final newViews = (current.viewsCount ?? 0) + 1;
 
-    _updateVideoInBothFeeds(
-      videoId,
-      (v) => v.copyWith(viewsCount: newViews),
-    );
+    _updateVideoInBothFeeds(videoId, (v) => v.copyWith(viewsCount: newViews));
 
     final client = _client;
     if (client == null) return;
@@ -954,7 +1052,8 @@ class VideoFeedController extends GetxController {
 
   /// Fetch videos from users the current user follows.
   ///
-  /// This feed remains in newest-first order.
+  /// Newest unseen posts first; a manual refresh rotates already-seen
+  /// posts behind them instead of returning the same newest post.
   Future<void> fetchFollowingVideos({bool forceRefresh = false}) async {
     if (!forceRefresh && _hasLoadedFollowing && !_followingDirty) {
       return;
@@ -969,6 +1068,15 @@ class VideoFeedController extends GetxController {
       followingVideos.clear();
       return;
     }
+    final request = ++_followingRequest;
+    final currentId = followingVideos.isEmpty
+        ? null
+        : followingVideos[followingPageIndex.value.clamp(
+                0,
+                followingVideos.length - 1,
+              )]
+              .id;
+    if (forceRefresh) _remember(currentId);
 
     try {
       isLoadingFollowing.value = true;
@@ -992,23 +1100,36 @@ class VideoFeedController extends GetxController {
           .inFilter('user_id', following)
           .order('created_at', ascending: false);
 
-      final videoList = (response as List)
+      await _historyReady;
+      if (request != _followingRequest || isClosed) return;
+      final fetched = (response as List)
           .map((e) => Video.fromJson(e))
           .where((video) => !_deletedVideoIds.contains(video.id))
           .toList();
+      final videoList = rotateForRefresh(
+        fetched,
+        seenIds: viewedVideos.toSet(),
+        pendingNewIds: const {},
+        leastRecentFirst: _recent,
+        currentId: forceRefresh ? currentId : null,
+      );
 
       followingVideos.assignAll(videoList);
       followingPageIndex.value = 0;
+      if (videoList.isNotEmpty) _remember(videoList.first.id);
       _hasLoadedFollowing = true;
       _followingDirty = false;
 
       await _prefetchUsersForVideos(videoList);
     } catch (e) {
+      if (request != _followingRequest || isClosed) return;
       debugPrint("Following Video Fetch Error: $e");
       followingError.value =
           "Couldn't load your following feed. Please try again.";
     } finally {
-      isLoadingFollowing.value = false;
+      if (request == _followingRequest && !isClosed) {
+        isLoadingFollowing.value = false;
+      }
     }
   }
 

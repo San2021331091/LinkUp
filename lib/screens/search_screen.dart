@@ -10,6 +10,7 @@ import 'package:vibely/controller/video_feed_controller.dart';
 import 'package:vibely/models/video.dart';
 import 'package:vibely/screens/for_you_video_screen.dart';
 import 'package:vibely/screens/live_stream_screen.dart';
+import 'package:vibely/screens/live_tv_screen.dart';
 import 'package:vibely/screens/profile_screen.dart';
 import 'package:vibely/services/recommendation_service.dart';
 import 'package:vibely/services/recommendation_weights_service.dart';
@@ -220,6 +221,63 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 
+  Widget _liveTvBanner() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: () => Get.to(() => const LiveTvScreen()),
+          child: Ink(
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [Color(0xFFE53935), Color(0xFF8B5CF6)],
+              ),
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.live_tv_rounded,
+                    color: Colors.white,
+                    size: 30,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Live Streaming',
+                          style: GoogleFonts.poppins(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        Text(
+                          'News, sports, movies and more channels',
+                          style: GoogleFonts.poppins(
+                            color: Colors.white70,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right_rounded, color: Colors.white),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _body() {
     if (_loadingExplore) {
       return const Center(
@@ -239,6 +297,7 @@ class _SearchScreenState extends State<SearchScreen> {
     }
     return CustomScrollView(
       slivers: [
+        SliverToBoxAdapter(child: _liveTvBanner()),
         if (_liveStreams.isNotEmpty) ...[
           _sectionTitle('Live now'),
           SliverToBoxAdapter(
@@ -335,11 +394,13 @@ class _SearchScreenState extends State<SearchScreen> {
                   ListTile(
                     leading: ProfileIcon(userId: user.uid ?? '', size: 48),
                     title: Text(
-                      user.name ?? '',
+                      user.displayName,
                       style: GoogleFonts.poppins(
                         color: Colors.white,
                         fontWeight: FontWeight.w600,
                       ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                     subtitle: Text(
                       user.email ?? '',
@@ -347,6 +408,8 @@ class _SearchScreenState extends State<SearchScreen> {
                         color: Colors.white70,
                         fontSize: 12,
                       ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                     onTap: () => Get.to(() => ProfileScreen(userId: user.uid!)),
                   ),

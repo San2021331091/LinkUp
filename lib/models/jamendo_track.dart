@@ -22,8 +22,13 @@ class JamendoTrack {
   bool get canBeAddedToVideo =>
       id.isNotEmpty && isDownloadable && _hasReuseLicense(license);
 
-  String get attributionUrl =>
-      permalink.isNotEmpty ? permalink : 'https://www.jamendo.com/track/$id';
+  String get attributionUrl {
+    if (permalink.isEmpty) return 'https://www.jamendo.com/track/$id';
+    if (permalink.startsWith('/') && !permalink.startsWith('//')) {
+      return 'https://jamendo.co$permalink';
+    }
+    return permalink;
+  }
 
   String get licenseLabel {
     final value = license.trim();
@@ -38,7 +43,13 @@ class JamendoTrack {
     // music search shape.
     final rawDuration = json['duration'] ?? json['duration_seconds'];
     final rawDownloadable =
-        json['audiodownload_allowed'] ?? json['downloadable'];
+        json['audiodownload_allowed'] ??
+        json['downloadable'] ??
+        json['is_downloadable'];
+    final access = json['access'];
+    final blocked =
+        json['is_download_gated'] == true ||
+        (access is Map && access['download'] == false);
     final licenseUrl = json['license_ccurl']?.toString().trim() ?? '';
     final license = licenseUrl.isEmpty
         ? (json['license']?.toString().trim() ?? '')
@@ -60,7 +71,8 @@ class JamendoTrack {
       durationSeconds: rawDuration is num ? rawDuration.toInt() : 0,
       license: license,
       permalink: (json['shareurl'] ?? json['permalink'])?.toString() ?? '',
-      isDownloadable: rawDownloadable == true || rawDownloadable == 1,
+      isDownloadable:
+          !blocked && (rawDownloadable == true || rawDownloadable == 1),
       previewUrl: (json['preview_url'] ?? json['audio'])?.toString(),
     );
   }

@@ -44,7 +44,11 @@ class _HomeScreenState extends State<HomeScreen>
   @override
   void initState() {
     super.initState();
-    LinkUpDeepLinkService.markHomeReady();
+    LinkUpDeepLinkService.markHomeReady(() {
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return false;
+      _onNavTap(0);
+      return true;
+    });
     _devicePicker.onSharedVideo(_openSharedVideo);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _openSharedVideo();
@@ -104,7 +108,9 @@ class _HomeScreenState extends State<HomeScreen>
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not open the shared video: $error')),
+          const SnackBar(
+            content: Text('Could not open this video. Please try again.'),
+          ),
         );
       }
     } finally {

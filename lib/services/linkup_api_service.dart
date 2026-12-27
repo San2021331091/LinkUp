@@ -113,30 +113,86 @@ class LinkUpApiException implements Exception {
   final int? statusCode;
 
   factory LinkUpApiException.fromDio(DioException error) {
-    final data = error.response?.data;
-    if (data is Map && data['error'] is String) {
-      return LinkUpApiException(
-        data['error'] as String,
-        statusCode: error.response?.statusCode,
-      );
-    }
-    if (error.response?.statusCode == 401 ||
-        error.response?.statusCode == 403) {
-      return LinkUpApiException(
-        'Sign in again to continue.',
-        statusCode: error.response?.statusCode,
-      );
-    }
-    if (error.response?.statusCode == 429) {
+    final status = error.response?.statusCode;
+    // Network problems first: users get a plain, friendly message,
+    // never a raw exception, provider name, or HTTP log line.
+    if (error.type == DioExceptionType.connectionError ||
+        error.type == DioExceptionType.connectionTimeout ||
+        error.type == DioExceptionType.sendTimeout ||
+        error.type == DioExceptionType.receiveTimeout) {
       return const LinkUpApiException(
-        'Too many requests. Try again shortly.',
+        'No internet connection. Check your connection and try again.',
+      );
+    }
+    if (status == 401 || status == 403) {
+      return LinkUpApiException(
+        'Your session has expired. Please sign in again.',
+        statusCode: status,
+      );
+    }
+    if (status == 429) {
+      return const LinkUpApiException(
+        'Too many requests right now. Please wait a moment and try again.',
         statusCode: 429,
       );
     }
+    final data = error.response?.data;
+    if (data is Map && data['error'] is String) {
+      final message = (data['error'] as String).trim();
+      if (isUserFriendly(message)) {
+        return LinkUpApiException(message, statusCode: status);
+      }
+    }
     return LinkUpApiException(
-      'LinkUp service is unavailable right now. Please try again.',
-      statusCode: error.response?.statusCode,
+      'Something went wrong. Please try again in a moment.',
+      statusCode: status,
     );
+  }
+
+  /// Server messages are shown only when they already read like a
+  /// normal app message. Anything log-like (provider names, HTTP
+  /// codes, exception text) is replaced with a friendly fallback.
+  static bool isUserFriendly(String message) {
+    if (message.isEmpty || message.length > 160) return false;
+    final lower = message.toLowerCase();
+    const blocked = [
+      'openrouter',
+      'cloudflare',
+      'magichour',
+      'magic hour',
+      'novai',
+      'cogvideo',
+      'supabase',
+      'exception',
+      'http ',
+      'http/',
+      'status code',
+      'socket',
+      'dio',
+      'stack',
+      '->',
+      '{',
+      '}',
+    ];
+    return !blocked.any(lower.contains);
+  }
+
+  /// Maps any error to a message safe to show in the app.
+  static String friendlyMessage(Object error) {
+    if (error is LinkUpApiException) return error.message;
+    final text = error.toString();
+    final lower = text.toLowerCase();
+    if (lower.contains('socket') ||
+        lower.contains('connection') ||
+        lower.contains('network') ||
+        lower.contains('timed out') ||
+        lower.contains('timeout')) {
+      return 'No internet connection. Check your connection and try again.';
+    }
+    // Strip exception class prefixes like "LinkUpAIException: ...".
+    final cleaned = text.replaceFirst(RegExp(r'^[A-Za-z]+Exception:\s*'), '');
+    if (isUserFriendly(cleaned)) return cleaned;
+    return 'Something went wrong. Please try again in a moment.';
   }
 
   @override

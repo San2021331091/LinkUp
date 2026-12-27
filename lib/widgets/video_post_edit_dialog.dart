@@ -70,9 +70,7 @@ class _VideoPostEditDialogState extends State<VideoPostEditDialog> {
   }
 
   Future<void> _pickReplacementVideo() async {
-    final picked = await ImagePicker().pickVideo(
-      source: ImageSource.gallery,
-    );
+    final picked = await ImagePicker().pickVideo(source: ImageSource.gallery);
     if (picked == null || !mounted) return;
     setState(() => _replacementVideoPath = picked.path);
   }
@@ -244,9 +242,7 @@ class _VideoPostEditDialogState extends State<VideoPostEditDialog> {
                 onPressed: _pickReplacementVideo,
                 style: OutlinedButton.styleFrom(
                   foregroundColor: Colors.white,
-                  side: BorderSide(
-                    color: Colors.white.withValues(alpha: 0.3),
-                  ),
+                  side: BorderSide(color: Colors.white.withValues(alpha: 0.3)),
                   padding: const EdgeInsets.symmetric(vertical: 13),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(14),
@@ -268,8 +264,7 @@ class _VideoPostEditDialogState extends State<VideoPostEditDialog> {
                   style: const TextStyle(color: Colors.white54, fontSize: 11),
                 ),
                 TextButton(
-                  onPressed: () =>
-                      setState(() => _replacementVideoPath = null),
+                  onPressed: () => setState(() => _replacementVideoPath = null),
                   child: const Text('Keep current video instead'),
                 ),
               ],

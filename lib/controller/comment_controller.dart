@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show SupabaseClient;
@@ -111,22 +113,15 @@ class CommentController extends GetxController {
         }
       }
 
-      // Inbox: tell the video owner about the comment.
-      try {
-        final videoRow = await supabase
-            .from('videos')
-            .select('user_id')
-            .eq('id', videoId)
-            .maybeSingle();
-        await NotificationInboxService.notify(
-          recipientId: videoRow?['user_id']?.toString(),
+      // Inbox + push: tell the video owner about the comment.
+      // The API verifies the comment and finds the owner itself.
+      unawaited(
+        NotificationInboxService.notify(
           type: 'comment',
           videoId: videoId,
-          commentText: text,
-        );
-      } catch (_) {
-        // Notification is best-effort; the comment already saved.
-      }
+          commentId: commentToAdd.id,
+        ),
+      );
 
       // Increment video comment count
       if (Get.isRegistered<VideoFeedController>()) {

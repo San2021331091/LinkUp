@@ -95,7 +95,7 @@ class _EngagementSheetState extends State<_EngagementSheet>
         _fetchPeople('video_likes', 'created_at'),
         _fetchPeople('video_views', 'last_viewed_at'),
         _fetchPeople('video_shares', 'created_at'),
-      ]); 
+      ]);
       if (!mounted) return;
       setState(() {
         _likers = results[0];

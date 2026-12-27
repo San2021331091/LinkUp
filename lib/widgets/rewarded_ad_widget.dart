@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
-import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/config/admov_env.dart';
 
 class RewardedAdWidget {
@@ -11,12 +10,10 @@ class RewardedAdWidget {
   static bool _isLoading = false;
   static final ValueNotifier<bool> isReady = ValueNotifier(false);
 
+  // Rewarded ads are owner income only; users earn no coins, so there is
+  // no server-side verification (SSV) user callback to set up.
   static void loadAd() {
-    final userId = SupabaseAuth.currentUserId;
-    if (_isLoading ||
-        _rewardedAd != null ||
-        userId.isEmpty ||
-        AdMovEnv.rewardedId.isEmpty) {
+    if (_isLoading || _rewardedAd != null || AdMovEnv.rewardedId.isEmpty) {
       return;
     }
     _isLoading = true;
@@ -25,19 +22,10 @@ class RewardedAdWidget {
       adUnitId: AdMovEnv.rewardedId,
       request: const AdRequest(),
       rewardedAdLoadCallback: RewardedAdLoadCallback(
-        onAdLoaded: (ad) async {
-          try {
-            await ad.setServerSideOptions(
-              ServerSideVerificationOptions(userId: userId),
-            );
-            _rewardedAd = ad;
-            isReady.value = true;
-          } catch (error) {
-            ad.dispose();
-            debugPrint('Could not set AdMob reward verification: $error');
-          } finally {
-            _isLoading = false;
-          }
+        onAdLoaded: (ad) {
+          _rewardedAd = ad;
+          isReady.value = true;
+          _isLoading = false;
         },
         onAdFailedToLoad: (error) {
           _isLoading = false;
@@ -48,10 +36,7 @@ class RewardedAdWidget {
     );
   }
 
-  static void showAd(
-    void Function() onReward, {
-    VoidCallback? onClosed,
-  }) {
+  static void showAd(void Function() onReward, {VoidCallback? onClosed}) {
     final ad = _rewardedAd;
     if (ad == null) {
       Get.snackbar('Ad is loading', 'Please try again in a moment.');
@@ -96,7 +81,7 @@ class RewardedAdWidget {
     try {
       await ad.show(
         onUserEarnedReward: (_, reward) {
-          debugPrint('AdMob reward callback: ${reward.amount} ${reward.type}');
+          debugPrint('AdMob rewarded ad completed: ${reward.amount} ${reward.type}');
           onReward();
         },
       );

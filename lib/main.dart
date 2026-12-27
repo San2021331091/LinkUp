@@ -5,6 +5,7 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:get/get.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:app_links/app_links.dart';
 import 'package:vibely/controller/authentication_controller.dart';
@@ -12,6 +13,7 @@ import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/app.dart';
 import 'package:vibely/services/linkup_deep_link_service.dart';
 import 'package:vibely/services/notification_service.dart';
+import 'package:vibely/utils/friendly_error.dart';
 import 'package:vibely/services/unity_ads_service.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:vibely/screens/reset_password_screen.dart';
@@ -25,6 +27,8 @@ bool _pendingOAuthSignIn = false;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Live TV player (mpv); must be initialized before any Player.
+  MediaKit.ensureInitialized();
   FileDownloader().configureNotification(
     running: const TaskNotification(
       'Uploading video',
@@ -88,7 +92,7 @@ Future<void> main() async {
       },
       onError: (Object error) {
         if (_authNavigationReady && Get.context != null) {
-          Get.snackbar('Sign in failed', error.toString());
+          Get.snackbar('Sign in failed', friendlyError(error));
         }
       },
     );

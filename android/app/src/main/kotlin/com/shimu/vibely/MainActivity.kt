@@ -7,16 +7,23 @@ import android.content.Intent
 import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import android.media.MediaMetadataRetriever
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
-import androidx.media3.common.audio.SpeedProvider
-import androidx.media3.effect.AlphaScale
+import androidx.media3.common.audio.SonicAudioProcessor
+import androidx.media3.common.Effect
+import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.RgbMatrix
-import androidx.media3.effect.ScaleAndRotateTransformation
-import androidx.media3.effect.SpeedChangeEffect
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -27,9 +34,9 @@ import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Size
 import androidx.media3.effect.BitmapOverlay
-import androidx.media3.effect.Crop
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
@@ -168,19 +175,26 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    @OptIn(UnstableApi::class)
+    @androidx.annotation.OptIn(UnstableApi::class)
     private fun applyVideoEdits(call: MethodCall, result: MethodChannel.Result) {
         if (pendingAudioEditResult != null || pendingVideoEditResult != null) {
             result.error("editor_busy", "A video edit is already running.", null)
             return
         }
 
-        val videoFile = call.argument<String>("videoPath")?.let(::File)
-        val startMs = call.argument<Number>("trimStartMs")?.toLong() ?: 0L
-        val endMs = call.argument<Number>("trimEndMs")?.toLong() ?: 0L
-        val sourceAspect = call.argument<Number>("sourceAspectRatio")?.toFloat() ?: 0f
-        val cropAspect = call.argument<Number>("cropAspectRatio")?.toFloat()
-        val maxExportHeight = call.argument<Number>("maxExportHeight")?.toInt() ?: 720
+        val canvasAspect = (call.argument<Number>("canvasAspectRatio")?.toFloat() ?: 0f)
+        val scale = (call.argument<Number>("backgroundScale")?.toFloat() ?: 1f).coerceIn(.4f, 1f)
+        val ranges = call.argument<List<Map<String, Any>>>("segments").orEmpty()
+        if (canvasAspect !in .2f..5f || ranges.isEmpty()) {
+            result.error("invalid_video_edit", "Choose a canvas and at least one clip.", null)
+            return
+        }
+        val clips = ranges.mapIndexed { index, range ->
+            readClip(range) ?: run {
+                result.error("invalid_video_edit", "Check the file and trim for clip ${index + 1}.", null)
+                return
+            }
+        }
         val speed = (call.argument<Number>("speed")?.toFloat() ?: 1f).coerceIn(0.5f, 2f)
         val originalVolume = (call.argument<Number>("originalVolume")?.toFloat() ?: 1f).coerceIn(0f, 1f)
         val musicVolume = (call.argument<Number>("musicVolume")?.toFloat() ?: 1f).coerceIn(0f, 1f)
@@ -195,6 +209,7 @@ class MainActivity : FlutterActivity() {
         val colorMatrix = call.argument<List<Number>>("colorMatrix")
         val overlayPath = call.argument<String>("overlayPath")
         val overlayType = call.argument<String>("overlayType")
+        val overlayDurationMs = call.argument<Number>("overlayDurationMs")?.toLong()
         val overlayX = (call.argument<Number>("overlayX")?.toFloat() ?: 0.72f)
             .coerceIn(0.05f, 0.95f)
         val overlayY = (call.argument<Number>("overlayY")?.toFloat() ?: 0.72f)
@@ -202,283 +217,174 @@ class MainActivity : FlutterActivity() {
         val overlayScale = (call.argument<Number>("overlayScale")?.toFloat() ?: 0.26f)
             .coerceIn(0.12f, 0.5f)
 
-        if (videoFile == null || !videoFile.isFile || endMs <= startMs) {
-            result.error("invalid_video_edit", "A valid video trim range is required.", null)
-            return
-        }
         val overlayFile = overlayPath?.takeIf(String::isNotBlank)?.let(::File)
         if (overlayPath != null && (overlayFile == null || !overlayFile.isFile)) {
             result.error("missing_overlay", "The selected overlay file is missing.", null)
             return
         }
-        if (overlayFile != null && overlayType !in setOf("image", "video")) {
-            result.error("invalid_overlay", "Choose an image or video overlay.", null)
+        if (overlayFile != null && (overlayType != "video" ||
+            (speed != 1f && (overlayDurationMs == null || overlayDurationMs <= 0L)))
+        ) {
+            result.error("invalid_overlay", "Choose a playable video overlay.", null)
             return
         }
-
-        // CapCut-style split segments: each range becomes one item in
-        // the sequence, exported back-to-back in order. Falls back to
-        // the single trim range when no segments are supplied.
-        val segmentRanges = (call.argument<List<Map<String, Any>>>("segments")
-            ?.mapNotNull { segment ->
-                val segmentStart = (segment["startMs"] as? Number)?.toLong()
-                    ?: return@mapNotNull null
-                val segmentEnd = (segment["endMs"] as? Number)?.toLong()
-                    ?: return@mapNotNull null
-                val transition = segment["transition"] as? String ?: "none"
-                if (segmentEnd > segmentStart) {
-                    Triple(segmentStart, segmentEnd, transition)
-                } else {
-                    null
-                }
+        val durationMs = (clips.sumOf { it.endMs - it.startMs } / speed.toDouble()).roundToLong()
+        val music = musicFile?.takeIf { musicVolume > 0f && musicDelayMs < durationMs }
+        if (music != null) {
+            if (!music.isFile) {
+                result.error("missing_music", "The selected music file is missing. Choose it again.", null)
+                return
             }
-            ?.takeIf { it.isNotEmpty() }
-            ?: listOf(Triple(startMs, endMs, "none")))
+            if ((musicTrimEndMs != null && musicTrimEndMs <= musicTrimStartMs) ||
+                (musicTrimEndMs == null && (musicDelayMs > 0L || speed != 1f))
+            ) {
+                result.error("invalid_music_trim", "Choose a playable section of the music and retry.", null)
+                return
+            }
+        }
+        if (backgroundPath != null && !File(backgroundPath).isFile) {
+            result.error("missing_background", "The background image is missing. Choose it again.", null)
+            return
+        }
+        if (stickerPath != null && !File(stickerPath).isFile) {
+            result.error("missing_sticker", "The text/sticker layer is missing. Retry the export.", null)
+            return
+        }
 
         val outputFile = File(cacheDir, "edited_${UUID.randomUUID()}.mp4")
         pendingVideoEditResult = result
         try {
 
-            val videoEffects = mutableListOf<androidx.media3.common.Effect>()
-            val audioEffects = volumeEffects(originalVolume).toMutableList()
-            if (speed != 1f) {
-                val speedProvider = object : SpeedProvider {
-                    override fun getSpeed(timeUs: Long): Float = speed
-                    override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
-                }
-                val hasAudio = originalVolume > 0f && hasAudioTrack(videoFile)
-                if (hasAudio) {
-                    val pair = Effects.createExperimentalSpeedChangingEffect(speedProvider)
-                    audioEffects += pair.first
-                    videoEffects += pair.second
-                } else {
-                    videoEffects += SpeedChangeEffect(speedProvider)
-                }
+            val background = backgroundPath?.let {
+                decodeEditorBitmap(it, "Choose another background image.")
             }
-            val backgroundFile = backgroundPath?.takeIf(String::isNotBlank)?.let(::File)
-            val canvasAspect = cropAspect ?: sourceAspect
-            val canvasWidth = 720
-            val canvasHeight = if (canvasAspect > 0f) {
-                ((canvasWidth / canvasAspect).toInt() / 2 * 2).coerceAtLeast(2)
-            } else 1280
-            if (backgroundFile != null && backgroundFile.isFile && canvasAspect > 0f) {
-                // Fit the whole video inside the canvas over the
-                // background image/color instead of cropping it.
-                videoEffects += Presentation.createForWidthAndHeight(
-                    canvasWidth, canvasHeight, Presentation.LAYOUT_SCALE_TO_FIT,
-                )
-            } else if (cropAspect != null && sourceAspect > 0f && cropAspect > 0f) {
-                if (sourceAspect > cropAspect) {
-                    val halfWidth = (cropAspect / sourceAspect).coerceIn(0.05f, 1f)
-                    videoEffects += Crop(-halfWidth, halfWidth, -1f, 1f)
-                } else if (sourceAspect < cropAspect) {
-                    val halfHeight = (sourceAspect / cropAspect).coerceIn(0.05f, 1f)
-                    videoEffects += Crop(-1f, 1f, -halfHeight, halfHeight)
-                }
-            }
-
-            if (colorMatrix?.size == 20) {
-                val matrix = FloatArray(16) { index ->
+            // Every item produces the same upright, even-sized canvas. This
+            // includes the original ratio when other sources are appended.
+            val height = minOf(1280f, 1280f / canvasAspect,
+                if (canvasAspect >= 1f) 720f else 720f / canvasAspect)
+            val canvasWidth = (height * canvasAspect / 2).roundToInt() * 2
+            val canvasHeight = (height / 2).roundToInt() * 2
+            val canvas = Size(canvasWidth, canvasHeight)
+            val matrix = colorMatrix?.takeIf { it.size == 20 }?.let { colors ->
+                FloatArray(16) { index ->
                     val col = index / 4
                     val row = index % 4
-                    if (col == 3 && row < 3) {
-                        colorMatrix[row * 5 + 4].toFloat() / 255f
-                    } else {
-                        colorMatrix[row * 5 + col].toFloat()
-                    }
+                    if (col == 3 && row < 3) colors[row * 5 + 4].toFloat() / 255f
+                    else colors[row * 5 + col].toFloat()
                 }
-                videoEffects += RgbMatrix { _, _ -> matrix }
             }
 
-            val overlaySettings = StaticOverlaySettings.Builder()
-                .setScale(overlayScale, overlayScale)
-                .setOverlayFrameAnchor(0f, 0f)
-                .setBackgroundFrameAnchor(overlayX * 2f - 1f, 1f - overlayY * 2f)
-                .build()
-            if (overlayFile != null && overlayType == "image") {
-                val imageOverlay = BitmapOverlay.createStaticBitmapOverlay(
-                    applicationContext,
-                    Uri.fromFile(overlayFile),
-                    overlaySettings,
+            val withAudio = originalVolume > 0f &&
+                clips.distinctBy { it.file }.any { hasAudioTrack(it.file) }
+            val items = clips.mapIndexed { index, clip ->
+                val effects = mutableListOf<Effect>()
+                if (matrix != null) effects += RgbMatrix { _, _ -> matrix }
+                effects += Presentation.createForWidthAndHeight(
+                    canvasWidth, canvasHeight,
+                    if (background == null) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                    else Presentation.LAYOUT_SCALE_TO_FIT,
                 )
-                videoEffects += OverlayEffect(ImmutableList.of<TextureOverlay>(imageOverlay))
-            }
-
-            fun editedItem(
-                itemStart: Long,
-                itemEnd: Long,
-                extraEffects: List<androidx.media3.common.Effect>,
-            ): EditedMediaItem {
-                val clipping = MediaItem.ClippingConfiguration.Builder()
-                    .setStartPositionMs(itemStart)
-                    .setEndPositionMs(itemEnd)
-                    .build()
-                val segmentItem = MediaItem.Builder()
-                    .setUri(Uri.fromFile(videoFile))
-                    .setClippingConfiguration(clipping)
-                    .build()
-                return EditedMediaItem.Builder(segmentItem)
-                    .setRemoveAudio(originalVolume == 0f)
-                    .setEffects(
-                        Effects(
-                            audioEffects.toList(),
-                            videoEffects.toList() + extraEffects,
-                        ),
-                    )
-                    .build()
-            }
-
-            // Transitions are rendered as stepped sub-clips over the
-            // first 400ms of a clip: fade raises alpha, zoom/slide
-            // relaxes scale back to 1. This works with plain Media3
-            // effects and keeps audio continuous.
-            val sourceEditedItems = segmentRanges.flatMapIndexed { index, segment ->
-                val (segmentStart, segmentEnd, transition) = segment
-                val durationMs = segmentEnd - segmentStart
-                if (index == 0 || transition == "none" || durationMs < 600) {
-                    listOf(editedItem(segmentStart, segmentEnd, emptyList()))
-                } else {
-                    val stepMs = 100L
-                    val steps = 4
-                    val items = mutableListOf<EditedMediaItem>()
-                    for (step in 0 until steps) {
-                        val fraction = (step + 1).toFloat() / steps
-                        val effect: androidx.media3.common.Effect = when (transition) {
-                            "fade" -> AlphaScale(fraction)
-                            "zoom" -> ScaleAndRotateTransformation.Builder()
-                                .setScale(1.25f - 0.25f * fraction, 1.25f - 0.25f * fraction)
-                                .build()
-                            else -> ScaleAndRotateTransformation.Builder()
-                                .setScale(1.15f - 0.15f * fraction, 1f)
-                                .build()
-                        }
-                        items += editedItem(
-                            segmentStart + step * stepMs,
-                            segmentStart + (step + 1) * stepMs,
-                            listOf(effect),
-                        )
-                    }
-                    items += editedItem(
-                        segmentStart + steps * stepMs,
-                        segmentEnd,
-                        emptyList(),
-                    )
-                    items
+                if (background != null) {
+                    effects += MatrixTransformation { Matrix().apply { setScale(scale, scale) } }
                 }
+                // Transition the video first, then paint the static
+                // background margins over the edges, matching preview.
+                if (index > 0) addTransition(effects, clip.transition)
+                if (background != null) {
+                    // Draw only the margins of the fitted video. A still image
+                    // must not become the primary clock of a looping sequence.
+                    effects += backgroundMargins(background, canvas, clip.aspect, scale)
+                }
+                val media = MediaItem.Builder()
+                    .setUri(Uri.fromFile(clip.file))
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(clip.startMs)
+                            .apply {
+                                if (clip.endMs < clip.durationMs) setEndPositionMs(clip.endMs)
+                            }
+                            .build(),
+                    ).build()
+                // Apply the constant speed to each clip's local timestamps.
+                // setSpeed also scales the preceding clips' offsets in Media3 1.9.2.
+                if (speed != 1f) effects += SpeedChangeEffect(speed)
+                val audioEffects = if (withAudio) volumeEffects(originalVolume, speed) else emptyList()
+                EditedMediaItem.Builder(media)
+                    .setRemoveAudio(!withAudio)
+                    .setEffects(Effects(audioEffects, effects))
+                    .build()
             }
-            // A source with no audio track must use a video-only
-            // sequence; declaring audio it does not have makes the
-            // export fail with a PlatformException at render time.
-            val sourceSequence = if (originalVolume == 0f || !hasAudioTrack(videoFile)) {
-                EditedMediaItemSequence.withVideoFrom(sourceEditedItems)
+            val sourceSequence = if (withAudio) {
+                EditedMediaItemSequence.withAudioAndVideoFrom(items)
             } else {
-                EditedMediaItemSequence.withAudioAndVideoFrom(sourceEditedItems)
+                EditedMediaItemSequence.withVideoFrom(items)
             }
 
             val sequences = mutableListOf(sourceSequence)
-            if (musicFile != null && musicVolume > 0f) {
-                check(musicFile.isFile) { "The selected music file is missing." }
-                // Trim audio + delay from the editor main screen: clip
-                // the song to the chosen range and start it after a
-                // silent gap. The sequence loops, so a short trimmed
-                // clip repeats for the rest of the video.
-                val musicMediaItem = MediaItem.Builder()
-                    .setUri(Uri.fromFile(musicFile))
-                    .apply {
-                        if (musicTrimStartMs > 0L ||
-                            (musicTrimEndMs != null && musicTrimEndMs > musicTrimStartMs)
-                        ) {
-                            setClippingConfiguration(
-                                MediaItem.ClippingConfiguration.Builder()
-                                    .setStartPositionMs(musicTrimStartMs)
-                                    .apply {
-                                        if (musicTrimEndMs != null &&
-                                            musicTrimEndMs > musicTrimStartMs
-                                        ) {
-                                            setEndPositionMs(musicTrimEndMs)
-                                        }
-                                    }
-                                    .build(),
-                            )
-                        }
-                    }
-                    .build()
-                val musicItem = EditedMediaItem.Builder(musicMediaItem)
-                    .setRemoveVideo(true)
-                    .setEffects(Effects(volumeEffects(musicVolume), emptyList()))
-                    .build()
-                val musicSequence = EditedMediaItemSequence.Builder(
-                    setOf(C.TRACK_TYPE_AUDIO),
-                )
-                if (musicDelayMs > 0L) {
-                    musicSequence.addGap(musicDelayMs * 1000L)
-                }
-                sequences += musicSequence
-                    .addItem(musicItem)
-                    .setIsLooping(true)
-                    .build()
-            }
-            val hasBackground = backgroundFile != null && backgroundFile.isFile
-            val hasVideoOverlay = overlayFile != null && overlayType == "video"
-            val compositionBuilder = if (hasBackground || hasVideoOverlay) {
-                val videoSequences = mutableListOf<EditedMediaItemSequence>()
-                if (hasBackground) {
-                    val totalMs = segmentRanges.sumOf { it.second - it.first }
-                    val backgroundItem = EditedMediaItem.Builder(
-                        MediaItem.Builder()
-                            .setUri(Uri.fromFile(backgroundFile))
-                            .setMimeType(imageMimeType(backgroundFile))
-                            .build(),
-                    )
-                        .setDurationUs((totalMs * 1000 / speed).toLong().coerceAtLeast(1_000_000))
-                        .setFrameRate(30)
-                        .setEffects(
-                            Effects(
-                                emptyList(),
-                                listOf(
-                                    Presentation.createForWidthAndHeight(
-                                        canvasWidth, canvasHeight,
-                                        Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP,
-                                    ),
-                                ),
-                            ),
-                        )
+            if (music != null) {
+                sequences += repeatedSequence(
+                    C.TRACK_TYPE_AUDIO, musicTrimEndMs?.minus(musicTrimStartMs), durationMs,
+                    musicDelayMs, speed,
+                ) { lengthMs ->
+                    val trim = MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(musicTrimStartMs)
+                    if (lengthMs != null) trim.setEndPositionMs(musicTrimStartMs + lengthMs)
+                    val media = MediaItem.Builder().setUri(Uri.fromFile(music))
+                        .setClippingConfiguration(trim.build()).build()
+                    EditedMediaItem.Builder(media)
+                        .setRemoveVideo(true)
+                        .setEffects(Effects(volumeEffects(musicVolume), emptyList()))
                         .build()
-                    videoSequences += EditedMediaItemSequence.withVideoFrom(
-                        listOf(backgroundItem),
-                    ).buildUpon().setIsLooping(true).build()
                 }
-                videoSequences += sourceSequence
-                var overlayInputId = -1
-                if (hasVideoOverlay) {
-                    val overlayItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(overlayFile)))
-                        .setRemoveAudio(true).build()
-                    overlayInputId = videoSequences.size
-                    videoSequences += EditedMediaItemSequence.withVideoFrom(listOf(overlayItem))
-                        .buildUpon().setIsLooping(true).build()
+            }
+            val compositionBuilder = if (overlayFile != null) {
+                // Media3 composites inputs back to front, with input 0 on top.
+                val overlaySequence = repeatedSequence(
+                    C.TRACK_TYPE_VIDEO, overlayDurationMs, durationMs, 0L, speed,
+                ) { lengthMs ->
+                    val media = MediaItem.Builder().setUri(Uri.fromFile(overlayFile))
+                    if (lengthMs != null && lengthMs != overlayDurationMs) {
+                        media.setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder().setEndPositionMs(lengthMs).build(),
+                        )
+                    }
+                    EditedMediaItem.Builder(media.build()).setRemoveAudio(true).build()
                 }
                 val compositorSettings = object : VideoCompositorSettings {
-                    override fun getOutputSize(inputSizes: MutableList<Size>): Size =
-                        if (hasBackground) Size(canvasWidth, canvasHeight)
-                        else inputSizes.first()
+                    private var overlaySettings = StaticOverlaySettings.Builder().build()
+                    private val baseSettings = StaticOverlaySettings.Builder().build()
 
-                    override fun getOverlaySettings(
-                        inputId: Int,
-                        presentationTimeUs: Long,
-                    ): OverlaySettings = if (inputId == overlayInputId) {
-                        overlaySettings
-                    } else {
-                        StaticOverlaySettings.Builder().build()
+                    override fun getOutputSize(inputSizes: MutableList<Size>): Size {
+                        val overlay = inputSizes.first()
+                        val factor = minOf(
+                            overlayScale * canvasWidth / overlay.width,
+                            canvasHeight.toFloat() / overlay.height,
+                        )
+                        val halfWidth = factor * overlay.width / canvasWidth / 2
+                        val halfHeight = factor * overlay.height / canvasHeight / 2
+                        overlaySettings = StaticOverlaySettings.Builder()
+                            .setScale(factor, factor)
+                            .setBackgroundFrameAnchor(
+                                overlayX.coerceIn(halfWidth, 1f - halfWidth) * 2 - 1,
+                                1 - overlayY.coerceIn(halfHeight, 1f - halfHeight) * 2,
+                            ).build()
+                        return canvas
                     }
+
+                    override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long) =
+                        if (inputId == 0) overlaySettings else baseSettings
                 }
-                Composition.Builder(videoSequences + sequences.drop(1))
+                Composition.Builder(listOf(overlaySequence) + sequences)
                     .setVideoCompositorSettings(compositorSettings)
             } else {
                 Composition.Builder(sequences)
             }
             val outputEffects = mutableListOf<androidx.media3.common.Effect>()
             if (stickerPath != null) {
-                val bitmap = checkNotNull(BitmapFactory.decodeFile(stickerPath))
+                val bitmap = decodeEditorBitmap(
+                    stickerPath,
+                    "The text/sticker layer could not be read. Retry the export.",
+                )
                 val stickerOverlay = object : BitmapOverlay() {
                     private var scaleX = 1f
                     private var scaleY = 1f
@@ -495,29 +401,9 @@ class MainActivity : FlutterActivity() {
                 }
                 outputEffects += OverlayEffect(ImmutableList.of<TextureOverlay>(stickerOverlay))
             }
-            val encodedHeight = MediaMetadataRetriever().let { retriever ->
-                try {
-                    retriever.setDataSource(videoFile.absolutePath)
-                    val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
-                        ?.toIntOrNull() ?: 0
-                    val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
-                        ?.toIntOrNull() ?: 0
-                    val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
-                        ?.toIntOrNull() ?: 0
-                    val uprightHeight = if (rotation % 180 != 0) width else height
-                    if (cropAspect != null && sourceAspect in 0f..cropAspect) {
-                        (uprightHeight * sourceAspect / cropAspect).toInt()
-                    } else {
-                        uprightHeight
-                    }
-                } finally {
-                    retriever.release()
-                }
-            }
-            if (encodedHeight > maxExportHeight) {
-                outputEffects += Presentation.createForHeight(maxExportHeight)
-            }
-            val composition = compositionBuilder.setEffects(Effects(emptyList(), outputEffects)).build()
+            val composition = compositionBuilder
+                .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+                .setEffects(Effects(emptyList(), outputEffects)).build()
             val encoderFactory = DefaultEncoderFactory.Builder(this)
                 .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(2_500_000).build())
                 .build()
@@ -551,7 +437,17 @@ class MainActivity : FlutterActivity() {
                             outputFile.delete()
                             result.error(
                                 "video_edit_failed",
-                                "Could not render the video edits.",
+                                when (exportException.errorCode) {
+                                    ExportException.ERROR_CODE_AUDIO_PROCESSING_FAILED ->
+                                        "Could not mix the audio. Try muting the original sound or choosing another audio file."
+                                    ExportException.ERROR_CODE_DECODER_INIT_FAILED,
+                                    ExportException.ERROR_CODE_DECODING_FAILED,
+                                    ExportException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> "A clip could not be decoded. Try an H.264 video."
+                                    ExportException.ERROR_CODE_ENCODER_INIT_FAILED,
+                                    ExportException.ERROR_CODE_ENCODING_FAILED,
+                                    ExportException.ERROR_CODE_ENCODING_FORMAT_UNSUPPORTED -> "Video encoding failed. Close other video apps and retry."
+                                    else -> "Could not render this edit (Media3 ${exportException.errorCode}). Check the selected clips and audio."
+                                },
                                 "code=" + exportException.errorCode + " " +
                                     (exportException.cause?.message
                                         ?: exportException.message),
@@ -565,31 +461,134 @@ class MainActivity : FlutterActivity() {
             pendingVideoEditResult = null
             activeTransformer = null
             outputFile.delete()
-            result.error("video_edit_failed", "Could not start video editing.", error.message)
+            result.error("video_edit_failed", "Could not start the export. Check the selected files.", error.message)
         }
     }
 
-    /// Sniffs the real image type from magic bytes; file extensions
-    /// lie for gallery/Pixabay downloads (WebP saved as .jpg etc.),
-    /// and a wrong declared mime type fails the whole render.
-    private fun imageMimeType(file: File): String {
-        val header = ByteArray(12)
-        val read = try {
-            file.inputStream().use { it.read(header) }
-        } catch (_: Exception) {
-            0
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun repeatedSequence(
+        track: Int, itemDurationMs: Long?, videoDurationMs: Long, delayMs: Long, speed: Float,
+        item: (Long?) -> EditedMediaItem,
+    ): EditedMediaItemSequence {
+        val sequence = EditedMediaItemSequence.Builder(setOf(track))
+        if (delayMs == 0L && speed == 1f) {
+            return sequence.addItem(item(itemDurationMs)).setIsLooping(true).build()
         }
-        if (read >= 8 &&
-            header[0] == 0x89.toByte() && header[1] == 0x50.toByte() &&
-            header[2] == 0x4E.toByte() && header[3] == 0x47.toByte()
-        ) return MimeTypes.IMAGE_PNG
-        if (read >= 12 &&
-            header[0] == 'R'.code.toByte() && header[1] == 'I'.code.toByte() &&
-            header[2] == 'F'.code.toByte() && header[3] == 'F'.code.toByte() &&
-            header[8] == 'W'.code.toByte() && header[9] == 'E'.code.toByte() &&
-            header[10] == 'B'.code.toByte() && header[11] == 'P'.code.toByte()
-        ) return MimeTypes.IMAGE_WEBP
-        return MimeTypes.IMAGE_JPEG
+
+        // Media3 1.9.2 cannot render gaps in looping audio. Its loops also
+        // follow the unscaled input duration. Bound repeats to the output.
+        if (delayMs > 0L) sequence.addGap(delayMs * 1000L)
+        val lengthMs = requireNotNull(itemDurationMs)
+        val availableMs = videoDurationMs - delayMs
+        val repeats = availableMs / lengthMs
+        if (repeats > 0L) {
+            // Each pass is sequential, as in a normal Media3 loop. Keep one
+            // copy of the item and its processors even for very short trims.
+            val fullRange = item(lengthMs)
+            for (i in 0L until repeats) sequence.addItem(fullRange)
+        }
+        val tailMs = availableMs % lengthMs
+        if (tailMs > 0L) sequence.addItem(item(tailMs))
+        return sequence.build()
+    }
+
+    private data class Clip(
+        val file: File, val startMs: Long, val endMs: Long, val durationMs: Long,
+        val aspect: Float, val transition: String,
+    )
+
+    private fun readClip(values: Map<String, Any>): Clip? {
+        val file = (values["videoPath"] as? String)?.let(::File) ?: return null
+        val start = (values["startMs"] as? Number)?.toLong() ?: return null
+        val end = (values["endMs"] as? Number)?.toLong() ?: return null
+        val duration = (values["durationMs"] as? Number)?.toLong() ?: return null
+        val aspect = (values["aspect"] as? Number)?.toFloat() ?: return null
+        if (!file.isFile || start < 0 || end <= start || end > duration ||
+            !aspect.isFinite() || aspect <= 0) return null
+        return Clip(file, start, end, duration, aspect, values["transition"] as? String ?: "none")
+    }
+
+    /** Decode an editor layer bitmap safely: capped at 1280px and
+     *  converted to a software ARGB_8888 bitmap Media3 can upload. */
+    private fun decodeEditorBitmap(path: String, errorMessage: String): Bitmap {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        require(bounds.outWidth > 0 && bounds.outHeight > 0) { errorMessage }
+        var sampleSize = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > 1280) {
+            sampleSize *= 2
+        }
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = requireNotNull(BitmapFactory.decodeFile(path, options)) {
+            errorMessage
+        }
+        return if (decoded.config == Bitmap.Config.ARGB_8888) {
+            decoded
+        } else {
+            decoded.copy(Bitmap.Config.ARGB_8888, false) ?: decoded
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun backgroundMargins(
+        image: Bitmap, canvas: Size, aspect: Float, scale: Float,
+    ): OverlayEffect {
+        val width = canvas.width
+        val height = canvas.height
+        val dx = (width - minOf(width.toFloat(), height * aspect) * scale) / 2
+        val dy = (height - minOf(height.toFloat(), width / aspect) * scale) / 2
+        val overlay = object : BitmapOverlay() {
+            // Allocate only while this clip is being rendered, even when
+            // the timeline contains many copies of the same clip.
+            private var margins: Bitmap? = null
+            override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                margins?.let { return it }
+                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                val target = Canvas(bitmap)
+                target.drawImageMargins(image, width, height, dx, dy)
+                margins = bitmap
+                return bitmap
+            }
+            override fun release() {
+                super.release()
+                margins = null
+            }
+        }
+        return OverlayEffect(ImmutableList.of<TextureOverlay>(overlay))
+    }
+
+    private fun Canvas.drawImageMargins(
+        image: Bitmap, width: Int, height: Int, dx: Float, dy: Float,
+    ) {
+        drawBitmap(image, null, Rect(0, 0, width, height), Paint(Paint.FILTER_BITMAP_FLAG))
+        val clear = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR) }
+        drawRect(dx, dy, width - dx, height - dy, clear)
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun addTransition(effects: MutableList<Effect>, transition: String) {
+        // One effect per cut avoids restarting decoders every 100 ms.
+        var firstUs = C.TIME_UNSET
+        fun progress(timeUs: Long): Float {
+            if (firstUs == C.TIME_UNSET) firstUs = timeUs
+            return ((timeUs - firstUs) / 400_000f).coerceIn(0f, 1f)
+        }
+        when (transition) {
+            "fade" -> effects += RgbMatrix { timeUs, _ ->
+                val p = progress(timeUs)
+                floatArrayOf(p,0f,0f,0f, 0f,p,0f,0f, 0f,0f,p,0f, 0f,0f,0f,1f)
+            }
+            "zoom" -> effects += MatrixTransformation { timeUs ->
+                val z = 1.25f - 0.25f * progress(timeUs)
+                Matrix().apply { setScale(z, z) }
+            }
+            "slide" -> effects += MatrixTransformation { timeUs ->
+                Matrix().apply { setTranslate((1f - progress(timeUs)) * .7f, 0f) }
+            }
+        }
     }
 
     private fun hasAudioTrack(file: File): Boolean {
@@ -597,23 +596,45 @@ class MainActivity : FlutterActivity() {
         try {
             retriever.setDataSource(file.absolutePath)
             return retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
+        } catch (_: Exception) {
+            // An unreadable metadata probe must not abort the export;
+            // Media3 will still report a genuinely undecodable clip.
+            return false
         } finally {
             retriever.release()
         }
     }
 
     @OptIn(UnstableApi::class)
-    private fun volumeEffects(volume: Float): List<AudioProcessor> {
-        if (volume == 1f) return emptyList()
-        val processor = ChannelMixingAudioProcessor()
-        for (channels in 1..8) {
-            val coefficients = FloatArray(channels * channels)
-            for (channel in 0 until channels) {
-                coefficients[channel * channels + channel] = volume
-            }
-            processor.putChannelMixingMatrix(ChannelMixingMatrix(channels, channels, coefficients))
+    private fun volumeEffects(volume: Float, speed: Float = 1f): List<AudioProcessor> {
+        // All sources must feed the same format into the sequence mixer,
+        // including camera mono, surround videos and separate music.
+        val mixer = ChannelMixingAudioProcessor()
+        for (channels in 1..6) {
+            val matrix = ChannelMixingMatrix.createForConstantPower(channels, 2)
+            mixer.putChannelMixingMatrix(matrix.scaleBy(volume))
         }
-        return listOf(processor)
+        // Media3 supplies no defaults above 5.1. Mix centre into both
+        // channels and preserve the left/right sides of 6.1 and 7.1.
+        for (channels in 7..8) {
+            val coefficients = FloatArray(channels * 2)
+            for (input in 0 until channels) {
+                when {
+                    input == 3 -> continue // LFE
+                    input == 2 || (channels == 7 && input == 6) -> {
+                        coefficients[2 * input] = .5f
+                        coefficients[2 * input + 1] = .5f
+                    }
+                    else -> coefficients[2 * input + input % 2] = if (input < 2) 1f else .5f
+                }
+            }
+            mixer.putChannelMixingMatrix(ChannelMixingMatrix(channels, 2, coefficients).scaleBy(volume))
+        }
+        val resampler = SonicAudioProcessor().apply {
+            setOutputSampleRateHz(48_000)
+            setSpeed(speed)
+        }
+        return listOf(mixer, resampler)
     }
 
     @OptIn(UnstableApi::class)
@@ -644,12 +665,15 @@ class MainActivity : FlutterActivity() {
         pendingAudioEditResult = result
 
         try {
+            // Normalize both sources to stereo 48 kHz; merging a 44.1 kHz
+            // song with a 48 kHz video otherwise fails in the mixer.
             val videoItem = EditedMediaItem.Builder(
                 MediaItem.fromUri(Uri.fromFile(videoFile)),
-            ).build()
+            ).setEffects(Effects(volumeEffects(1f), emptyList())).build()
             val musicItem = EditedMediaItem.Builder(
                 MediaItem.fromUri(Uri.fromFile(audioFile)),
-            ).build()
+            ).setRemoveVideo(true)
+                .setEffects(Effects(volumeEffects(1f), emptyList())).build()
             val videoSequence = EditedMediaItemSequence.withAudioAndVideoFrom(
                 listOf(videoItem),
             )

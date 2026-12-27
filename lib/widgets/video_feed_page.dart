@@ -24,7 +24,7 @@ import 'package:vibely/widgets/live_stream_feed_tray.dart';
 import 'package:vibely/widgets/profile_icon.dart';
 import 'package:vibely/widgets/video_player_item.dart';
 
-enum FeedMode { forYou, following }
+enum FeedMode { forYou, following, profile }
 
 class VideoFeedPage extends StatefulWidget {
   final FeedMode mode;
@@ -33,6 +33,13 @@ class VideoFeedPage extends StatefulWidget {
   final VoidCallback? onSwitchToDiscover;
   final VoidCallback? onSwitchToUpload;
 
+  /// Profile mode only: this one creator's videos, in profile order.
+  /// Swiping/auto-advance stays inside this list and stops at the
+  /// last video; other creators never appear here.
+  final List<Video>? profileVideos;
+  final int profileStartIndex;
+  final String? profileTitle;
+
   const VideoFeedPage({
     super.key,
     required this.mode,
@@ -40,15 +47,20 @@ class VideoFeedPage extends StatefulWidget {
     this.onSwitchToFollowing,
     this.onSwitchToDiscover,
     this.onSwitchToUpload,
+    this.profileVideos,
+    this.profileStartIndex = 0,
+    this.profileTitle,
   });
 
   @override
   State<VideoFeedPage> createState() => _VideoFeedPageState();
 }
 
-class _VideoFeedPageState extends State<VideoFeedPage> {
+class _VideoFeedPageState extends State<VideoFeedPage>
+    with WidgetsBindingObserver {
   late final VideoFeedController controller;
-  late final PageController _pageController;
+  late PageController _pageController;
+  Worker? _sessionWorker;
   late int _currentPage;
   final Set<String> _expandedCaptions = {};
   String? _watchVideoId;
@@ -71,10 +83,13 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
   }
 
   bool get _isFollowing => widget.mode == FeedMode.following;
+  bool get _isProfile => widget.mode == FeedMode.profile;
+  List<Video> get _profileVideos => widget.profileVideos ?? const [];
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     controller = Get.isRegistered<VideoFeedController>()
         ? Get.find<VideoFeedController>()
         : Get.put(VideoFeedController());
@@ -82,36 +97,79 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
       Get.put(CommentController(), permanent: true);
     }
 
-    _currentPage = _isFollowing
+    _currentPage = _isProfile
+        ? widget.profileStartIndex.clamp(
+            0,
+            _profileVideos.isEmpty ? 0 : _profileVideos.length - 1,
+          )
+        : _isFollowing
         ? controller.followingPageIndex.value
         : controller.forYouPageIndex.value;
-    _pageController = PageController(initialPage: _currentPage);
+    _pageController = PageController(
+      initialPage: _currentPage,
+      keepPage: false,
+    );
+    if (widget.mode == FeedMode.forYou) {
+      _sessionWorker = ever(controller.forYouFeedSession, (_) {
+        if (!mounted) return;
+        _flushWatchLog();
+        final previous = _pageController;
+        setState(() {
+          _currentPage = 0;
+          _pageController = PageController(keepPage: false);
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
+      });
+    }
 
     NotificationInboxService.startListening();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (_isFollowing) {
+      if (_isProfile) {
+        // Fixed list from the profile; nothing to fetch.
+      } else if (_isFollowing) {
         controller.fetchFollowingVideos();
       } else {
         controller.fetchVideos();
+        // Returning to this tab only updates the new-video badge;
+        // the feed itself still changes only on manual refresh.
+        unawaited(controller.checkPendingNewVideos());
       }
     });
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && widget.mode == FeedMode.forYou) {
+      unawaited(controller.checkPendingNewVideos());
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _flushWatchLog();
+    _sessionWorker?.dispose();
     _pageController.dispose();
     super.dispose();
   }
 
   Future<void> _refreshFeed() async {
+    if (_isProfile) return;
     if (_isFollowing) {
       await controller.fetchFollowingVideos(forceRefresh: true);
     } else {
       await controller.fetchVideos(forceRefresh: true, manualRefresh: true);
     }
-    if (mounted && _pageController.hasClients) {
+    if (!mounted) return;
+    final error = _isFollowing
+        ? controller.followingError.value
+        : controller.forYouError.value;
+    if (error != null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error)));
+    } else if (_isFollowing && _pageController.hasClients) {
       _currentPage = 0;
       _pageController.jumpToPage(0);
     }
@@ -220,7 +278,7 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
       Get.closeCurrentSnackbar();
       Get.snackbar(
         'Download failed',
-        error.toString(),
+        'Please check your connection and try again.',
         snackPosition: SnackPosition.BOTTOM,
         backgroundColor: const Color(0xFF1E293B),
         colorText: Colors.white,
@@ -272,6 +330,7 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
   @override
   Widget build(BuildContext context) {
     final currentUserId = SupabaseAuth.currentUserId;
+    final visible = ModalRoute.isCurrentOf(context) ?? true;
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -283,15 +342,25 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
           return Stack(
             fit: StackFit.expand,
             children: [
-              // Feed body
+              // Feed body. Profile mode uses a fixed list with no
+              // observable of its own, so anchor the Obx on isMuted
+              // (mute toggling rebuilds the feed, which is harmless)
+              // instead of letting GetX throw its improper-use error.
               Obx(() {
-                final videos = _isFollowing
+                controller.isMuted.value;
+                final videos = _isProfile
+                    ? _profileVideos
+                    : _isFollowing
                     ? controller.followingVideos
                     : controller.forYouVideos;
-                final isLoading = _isFollowing
-                    ? controller.isLoadingFollowing.value
-                    : controller.isLoadingForYou.value;
-                final error = _isFollowing
+                final isLoading =
+                    !_isProfile &&
+                    (_isFollowing
+                        ? controller.isLoadingFollowing.value
+                        : controller.isLoadingForYou.value);
+                final error = _isProfile
+                    ? null
+                    : _isFollowing
                     ? controller.followingError.value
                     : controller.forYouError.value;
 
@@ -311,46 +380,66 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
                   _currentPage = 0;
                 }
 
-                return PageView.builder(
-                  // The session changes when a video is opened into For You
-                  // from a profile/link, so the feed starts on that video
-                  // instead of restoring the previous scroll position.
-                  key: PageStorageKey(
-                    _isFollowing
-                        ? 'following_feed'
-                        : 'for_you_feed_${controller.forYouFeedSession.value}',
+                final session = widget.mode == FeedMode.forYou
+                    ? controller.forYouFeedSession.value
+                    : 0;
+                final pages = _pageController;
+                final activeId = videos[_currentPage].id;
+                if (visible && _watchVideoId != activeId) {
+                  _startWatchLog(activeId);
+                } else if (!visible) {
+                  _flushWatchLog();
+                }
+                return RefreshIndicator(
+                  onRefresh: () async {
+                    if (!isLoading) await _refreshFeed();
+                  },
+                  edgeOffset: topInset + 64,
+                  child: PageView.builder(
+                    key: ValueKey(session),
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    controller: pages,
+                    scrollDirection: Axis.vertical,
+                    itemCount: videos.length,
+                    onPageChanged: (index) {
+                      if (!visible ||
+                          pages != _pageController ||
+                          index >= videos.length ||
+                          (widget.mode == FeedMode.forYou &&
+                              session != controller.forYouFeedSession.value)) {
+                        return;
+                      }
+                      _startWatchLog(
+                        index < videos.length ? videos[index].id : null,
+                      );
+                      setState(() => _currentPage = index);
+                      if (_isProfile) {
+                        // Stay inside this creator's list only.
+                      } else if (_isFollowing) {
+                        controller.followingPageIndex.value = index;
+                      } else {
+                        // Also releases the shared-link pin once the
+                        // viewer scrolls away from the linked video.
+                        controller.onForYouPageChanged(index);
+                      }
+                    },
+                    itemBuilder: (context, index) {
+                      final video = videos[index];
+                      return KeyedSubtree(
+                        key: ValueKey(video.id ?? 'video_$index'),
+                        child: _buildVideoItemPage(
+                          video: video,
+                          visible: visible,
+                          index: index,
+                          totalCount: videos.length,
+                          currentUserId: currentUserId,
+                          constraints: constraints,
+                          isWide: isWide,
+                          topInset: topInset,
+                        ),
+                      );
+                    },
                   ),
-                  controller: _pageController,
-                  scrollDirection: Axis.vertical,
-                  itemCount: videos.length,
-                  onPageChanged: (index) {
-                    _startWatchLog(
-                      index < videos.length ? videos[index].id : null,
-                    );
-                    setState(() => _currentPage = index);
-                    if (_isFollowing) {
-                      controller.followingPageIndex.value = index;
-                    } else {
-                      // Also releases the shared-link pin once the
-                      // viewer scrolls away from the linked video.
-                      controller.onForYouPageChanged(index);
-                    }
-                  },
-                  itemBuilder: (context, index) {
-                    final video = videos[index];
-                    return KeyedSubtree(
-                      key: ValueKey(video.id ?? 'video_$index'),
-                      child: _buildVideoItemPage(
-                        video: video,
-                        index: index,
-                        totalCount: videos.length,
-                        currentUserId: currentUserId,
-                        constraints: constraints,
-                        isWide: isWide,
-                        topInset: topInset,
-                      ),
-                    );
-                  },
                 );
               }),
 
@@ -361,15 +450,16 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
                 right: 0,
                 child: _buildTopHeader(topInset: topInset, isWide: isWide),
               ),
-              Positioned(
-                top: topInset + 70,
-                left: 0,
-                right: 0,
-                child: LiveStreamFeedTray(
-                  followingOnly: _isFollowing,
-                  onOpenStream: _openLiveStream,
+              if (!_isProfile)
+                Positioned(
+                  top: topInset + 70,
+                  left: 0,
+                  right: 0,
+                  child: LiveStreamFeedTray(
+                    followingOnly: _isFollowing,
+                    onOpenStream: _openLiveStream,
+                  ),
                 ),
-              ),
             ],
           );
         },
@@ -398,29 +488,36 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
       ),
       child: Row(
         children: [
-          // LinkUp AI quick pill
-          _GlassPillButton(
-            onTap: _openAiChat,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(
-                  Icons.auto_awesome_rounded,
-                  color: Color(0xFF60A5FA),
-                  size: 16,
-                ),
-                const SizedBox(width: 5),
-                Text(
-                  "AI",
-                  style: GoogleFonts.poppins(
-                    color: Colors.white,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
+          if (_isProfile)
+            _GlassIconButton(
+              tooltip: 'Back to profile',
+              icon: Icons.arrow_back_rounded,
+              onTap: () => Get.back(),
+            )
+          else
+            // LinkUp AI quick pill
+            _GlassPillButton(
+              onTap: _openAiChat,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.auto_awesome_rounded,
+                    color: Color(0xFF60A5FA),
+                    size: 16,
                   ),
-                ),
-              ],
+                  const SizedBox(width: 5),
+                  Text(
+                    "AI",
+                    style: GoogleFonts.poppins(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
 
           // Centered feed switcher pill
           Expanded(
@@ -440,25 +537,42 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
                           color: Colors.white.withValues(alpha: 0.14),
                         ),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _FeedTabChip(
-                            label: "Following",
-                            selected: _isFollowing,
-                            onTap: _isFollowing
-                                ? null
-                                : widget.onSwitchToFollowing,
-                          ),
-                          _FeedTabChip(
-                            label: "For You",
-                            selected: !_isFollowing,
-                            onTap: !_isFollowing
-                                ? null
-                                : widget.onSwitchToForYou,
-                          ),
-                        ],
-                      ),
+                      child: _isProfile
+                          ? Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 7,
+                              ),
+                              child: Text(
+                                widget.profileTitle ?? 'Videos',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.poppins(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            )
+                          : Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _FeedTabChip(
+                                  label: "Following",
+                                  selected: _isFollowing,
+                                  onTap: _isFollowing
+                                      ? null
+                                      : widget.onSwitchToFollowing,
+                                ),
+                                _FeedTabChip(
+                                  label: "For You",
+                                  selected: !_isFollowing,
+                                  onTap: !_isFollowing
+                                      ? null
+                                      : widget.onSwitchToForYou,
+                                ),
+                              ],
+                            ),
                     ),
                   ),
                 ),
@@ -491,26 +605,27 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
                   onTap: controller.toggleMute,
                 ),
               ),
-              const SizedBox(width: 8),
-              Obx(() {
-                final loading = _isFollowing
-                    ? controller.isLoadingFollowing.value
-                    : controller.isLoadingForYou.value;
-                // No auto refresh: new videos only appear after tapping
-                // this button. The badge says how many are waiting.
-                final pending = _isFollowing
-                    ? 0
-                    : controller.pendingNewVideoCount.value;
-                return _GlassIconButton(
-                  tooltip: pending > 0
-                      ? '$pending new video${pending == 1 ? '' : 's'} — tap to refresh'
-                      : 'Refresh feed',
-                  icon: Icons.refresh_rounded,
-                  isSpinning: loading,
-                  badgeCount: pending,
-                  onTap: loading ? null : _refreshFeed,
-                );
-              }),
+              if (!_isProfile) const SizedBox(width: 8),
+              if (!_isProfile)
+                Obx(() {
+                  final loading = _isFollowing
+                      ? controller.isLoadingFollowing.value
+                      : controller.isLoadingForYou.value;
+                  // No auto refresh: new videos only appear after tapping
+                  // this button. The badge says how many are waiting.
+                  final pending = _isFollowing
+                      ? 0
+                      : controller.pendingNewVideoCount.value;
+                  return _GlassIconButton(
+                    tooltip: pending > 0
+                        ? '$pending new video${pending == 1 ? '' : 's'} — tap to refresh'
+                        : 'Refresh feed',
+                    icon: Icons.refresh_rounded,
+                    isSpinning: loading,
+                    badgeCount: pending,
+                    onTap: loading ? null : _refreshFeed,
+                  );
+                }),
             ],
           ),
         ],
@@ -519,6 +634,7 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
   }
 
   Widget _buildVideoItemPage({
+    required bool visible,
     required Video video,
     required int index,
     required int totalCount,
@@ -527,7 +643,7 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
     required bool isWide,
     required double topInset,
   }) {
-    final isActive = index == _currentPage;
+    final isActive = visible && index == _currentPage;
     final videoId = video.id ?? '';
     final headerClearance = topInset + 72;
     const progressControllerClearance = 88.0;
@@ -720,7 +836,7 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
         isPausedExternally: controller.isExternallyPaused.value,
         showProgressBar: true,
         onVideoCompleted: index < totalCount - 1
-            ? () => _advanceToNextVideo(index, totalCount)
+            ? () => _advanceToNextVideo(index, totalCount, videoId)
             : null,
         onDoubleTapLike: videoId.isEmpty
             ? null
@@ -733,8 +849,16 @@ class _VideoFeedPageState extends State<VideoFeedPage> {
     );
   }
 
-  void _advanceToNextVideo(int completedIndex, int totalCount) {
+  void _advanceToNextVideo(int completedIndex, int totalCount, String videoId) {
+    final videos = _isProfile
+        ? _profileVideos
+        : _isFollowing
+        ? controller.followingVideos
+        : controller.forYouVideos;
     if (!mounted ||
+        ModalRoute.isCurrentOf(context) == false ||
+        completedIndex >= videos.length ||
+        videos[completedIndex].id != videoId ||
         !_pageController.hasClients ||
         _currentPage != completedIndex ||
         completedIndex >= totalCount - 1) {

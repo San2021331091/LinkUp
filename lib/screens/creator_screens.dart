@@ -101,9 +101,7 @@ class _CreatorDashboardScreenState extends State<CreatorDashboardScreen> {
           (sum, row) => sum + _asInt(row['comments_count']),
         );
         _watchMinutes = _asDouble(creatorEarning['watch_minutes']);
-        _availableEarning = _asDouble(
-          creatorEarning['available_earning'],
-        );
+        _availableEarning = _asDouble(creatorEarning['available_earning']);
         _payoutEligible = creatorEarning['eligible'] == true;
         _earnings = creatorEarning.isEmpty
             ? _asDouble(wallet['video_earning'])
@@ -156,9 +154,7 @@ class _CreatorDashboardScreenState extends State<CreatorDashboardScreen> {
       while (true) {
         final page = await client
             .from('member_earnings')
-            .select(
-              'video_id, likes_earning, comments_earning, total_earning',
-            )
+            .select('video_id, likes_earning, comments_earning, total_earning')
             .eq('user_id', userId)
             .order('video_id', ascending: true)
             .range(offset, offset + pageSize - 1);
@@ -256,8 +252,7 @@ class _CreatorDashboardScreenState extends State<CreatorDashboardScreen> {
                             _DataRow(
                               icon: Icons.schedule_rounded,
                               label: 'Watch time on your videos',
-                              value:
-                                  '${_watchMinutes.toStringAsFixed(1)} min',
+                              value: '${_watchMinutes.toStringAsFixed(1)} min',
                             ),
                             _DataRow(
                               icon: Icons.account_balance_wallet_outlined,
@@ -310,9 +305,8 @@ class _CreatorDashboardScreenState extends State<CreatorDashboardScreen> {
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
                     sliver: SliverList(
                       delegate: SliverChildBuilderDelegate(
-                        (context, index) => _VideoPerformanceCard(
-                          video: _videos[index],
-                        ),
+                        (context, index) =>
+                            _VideoPerformanceCard(video: _videos[index]),
                         childCount: _videos.length,
                       ),
                     ),
@@ -435,8 +429,7 @@ class _WalletScreenState extends State<WalletScreen> {
                   return ChoiceChip(
                     label: Text(option),
                     selected: method == option,
-                    onSelected: (_) =>
-                        setDialogState(() => method = option),
+                    onSelected: (_) => setDialogState(() => method = option),
                     selectedColor: _accentColor,
                     backgroundColor: _cardColor,
                     labelStyle: const TextStyle(color: Colors.white),
@@ -555,7 +548,7 @@ class _WalletScreenState extends State<WalletScreen> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 12), 
+                const SizedBox(height: 12),
                 SizedBox(
                   height: 54,
                   child: OutlinedButton.icon(
@@ -633,7 +626,8 @@ class _WalletScreenState extends State<WalletScreen> {
                 else ...[
                   ..._transactions.map(
                     (row) => _HistoryCard(
-                      title: row['description']?.toString() ?? 'Creator earning',
+                      title:
+                          row['description']?.toString() ?? 'Creator earning',
                       subtitle: _formatDate(row['created_at']),
                       amount: _money(_asDouble(row['amount'])),
                       icon: Icons.payments_outlined,
@@ -704,7 +698,10 @@ class _WithdrawScreenState extends State<WithdrawScreen> {
       );
       Get.back(result: true);
     } catch (error) {
-      Get.snackbar('Could not submit request', error.toString());
+      Get.snackbar(
+        'Could not submit request',
+        'Please check your connection and try again.',
+      );
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
@@ -1021,7 +1018,10 @@ class _NotificationSettingsScreenState
       await NotificationService.setNotificationsEnabled(value);
     } catch (error) {
       if (mounted) setState(() => _push = previous);
-      Get.snackbar('Could not update notifications', error.toString());
+      Get.snackbar(
+        'Could not update notifications',
+        'Please try again in a moment.',
+      );
     }
   }
 
@@ -1203,7 +1203,10 @@ class _HelpSupportScreenState extends State<HelpSupportScreen> {
       );
       await _load();
     } catch (error) {
-      Get.snackbar('Could not submit ticket', error.toString());
+      Get.snackbar(
+        'Could not submit ticket',
+        'Please check your connection and try again.',
+      );
     }
   }
 

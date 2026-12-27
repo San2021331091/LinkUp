@@ -11,11 +11,8 @@ import 'package:share_plus/share_plus.dart';
 import 'package:vibely/authentication/supabase_auth.dart';
 import 'package:vibely/controller/profile_controller.dart';
 import 'package:vibely/controller/upload_controller.dart';
-import 'package:vibely/controller/video_feed_controller.dart';
 import 'package:vibely/models/video.dart';
 import 'package:vibely/screens/admin_panel_screen.dart';
-import 'package:vibely/screens/following_video_screen.dart';
-import 'package:vibely/screens/for_you_video_screen.dart';
 import 'package:vibely/screens/creator_screens.dart';
 import 'package:vibely/screens/live_stream_screen.dart';
 import 'package:vibely/services/linkup_ai_service.dart';
@@ -23,8 +20,20 @@ import 'package:vibely/services/linkup_deep_link_service.dart';
 import 'package:vibely/services/video_download_service.dart';
 import 'package:vibely/utils/img_upload.dart';
 import 'package:vibely/utils/url_opener.dart';
+import 'package:vibely/widgets/video_feed_page.dart';
 import 'package:vibely/widgets/video_player_item.dart';
 import 'package:vibely/widgets/video_post_edit_dialog.dart';
+
+/// Some accounts have their raw user id (a UUID) saved as their name.
+/// Never show that in the UI; it is unreadable and overflows rows.
+String _safeDisplayName(String? name, {String fallback = 'LinkUp User'}) {
+  final trimmed = name?.trim() ?? '';
+  if (trimmed.isEmpty) return fallback;
+  final uuid = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+  return uuid.hasMatch(trimmed) ? fallback : trimmed;
+}
 
 class ProfileScreen extends StatefulWidget {
   final String userId;
@@ -56,7 +65,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not download this video: $error')),
+          const SnackBar(
+            content: Text('Could not download this video. Please try again.'),
+          ),
         );
       }
     } finally {
@@ -99,8 +110,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
   ).toString();
 
   Future<void> _shareProfile() async {
-    final name = controller.user.value?.name?.trim();
-    final displayName = name == null || name.isEmpty ? 'this' : name;
+    final displayName = _safeDisplayName(
+      controller.user.value?.name,
+      fallback: 'this',
+    );
     final appLink = LinkUpDeepLinkService.profileUri(
       userId: widget.userId,
     ).toString();
@@ -110,18 +123,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  /// Tapping any video on a profile goes directly to the For You screen
-  /// with that video post first (like/comment/share included), instead of
-  /// opening a bare video player.
+  /// Tapping a video on a profile opens this creator's own videos
+  /// only (like a Facebook page's reels): swipe/auto-advance moves
+  /// through this profile's posts and stops at the last one.
+  /// Other creators' videos never appear here; For You is separate.
   void _openVideoInForYou(Video video) {
-    final feed = Get.isRegistered<VideoFeedController>()
-        ? Get.find<VideoFeedController>()
-        : Get.put(VideoFeedController());
-    feed.openVideoInForYou(video);
+    final videos = List<Video>.of(controller.videos);
+    var startIndex = videos.indexWhere((item) => item.id == video.id);
+    if (startIndex < 0) {
+      videos.insert(0, video);
+      startIndex = 0;
+    }
     Get.to(
-      () => ForYouVideoScreen(
-        onSwitchToFollowing: () => Get.to(
-          () => FollowingVideoScreen(onSwitchToForYou: () => Get.back()),
+      () => VideoFeedPage(
+        mode: FeedMode.profile,
+        profileVideos: videos,
+        profileStartIndex: startIndex,
+        profileTitle: _safeDisplayName(
+          controller.user.value?.name,
+          fallback: 'Videos',
         ),
       ),
     );
@@ -182,7 +202,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       );
       Get.snackbar('Saved', 'Your video post was updated.');
     } catch (error) {
-      Get.snackbar('Edit failed', error.toString());
+      Get.snackbar('Edit failed', 'Please try again in a moment.');
     }
   }
 
@@ -204,7 +224,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Delete',style: TextStyle(color:Colors.white),),
+            child: const Text('Delete', style: TextStyle(color: Colors.white)),
           ),
         ],
       ),
@@ -214,7 +234,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       await controller.deleteOwnVideo(videoId);
       Get.snackbar('Deleted', 'Your video post was removed.');
     } catch (error) {
-      Get.snackbar('Delete failed', error.toString());
+      Get.snackbar('Delete failed', 'Please try again in a moment.');
     }
   }
 
@@ -247,7 +267,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       await controller.deleteOwnLiveHistory(sessionId);
       Get.snackbar('Deleted', 'Live session removed from your history.');
     } catch (error) {
-      Get.snackbar('Delete failed', error.toString());
+      Get.snackbar('Delete failed', 'Please try again in a moment.');
     }
   }
 
@@ -340,9 +360,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 top: Radius.circular(28),
               ),
               border: Border(
-                top: BorderSide(
-                  color: Colors.white.withValues(alpha: 0.14),
-                ),
+                top: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
               ),
             ),
             child: SafeArea(
@@ -394,8 +412,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ),
                         ),
                         IconButton(
-                          onPressed: () =>
-                              Navigator.of(dialogContext).pop(),
+                          onPressed: () => Navigator.of(dialogContext).pop(),
                           icon: const Icon(
                             Icons.close_rounded,
                             color: Colors.white70,
@@ -456,9 +473,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 tooltip: 'Upload profile photo',
                                 onPressed: uploadingPhoto
                                     ? null
-                                    : () => pickProfilePhoto(
-                                        ImageSource.gallery,
-                                      ),
+                                    : () =>
+                                          pickProfilePhoto(ImageSource.gallery),
                                 icon: uploadingPhoto
                                     ? const SizedBox(
                                         width: 18,
@@ -486,26 +502,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           child: FilledButton.icon(
                             onPressed: uploadingPhoto
                                 ? null
-                                : () =>
-                                      pickProfilePhoto(ImageSource.gallery),
+                                : () => pickProfilePhoto(ImageSource.gallery),
                             style: FilledButton.styleFrom(
                               backgroundColor: const Color(0xFF2563EB),
                               foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(
-                                vertical: 13,
-                              ),
+                              padding: const EdgeInsets.symmetric(vertical: 13),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(16),
                               ),
                             ),
-                            icon: const Icon(
-                              Icons.upload_rounded,
-                              size: 19,
-                            ),
+                            icon: const Icon(Icons.upload_rounded, size: 19),
                             label: Text(
-                              uploadingPhoto
-                                  ? 'Uploading…'
-                                  : 'Upload photo',
+                              uploadingPhoto ? 'Uploading…' : 'Upload photo',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                         ),
@@ -514,16 +524,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           child: OutlinedButton.icon(
                             onPressed: uploadingPhoto
                                 ? null
-                                : () =>
-                                      pickProfilePhoto(ImageSource.camera),
+                                : () => pickProfilePhoto(ImageSource.camera),
                             style: OutlinedButton.styleFrom(
                               foregroundColor: Colors.white,
                               side: BorderSide(
                                 color: Colors.white.withValues(alpha: 0.25),
                               ),
-                              padding: const EdgeInsets.symmetric(
-                                vertical: 13,
-                              ),
+                              padding: const EdgeInsets.symmetric(vertical: 13),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(16),
                               ),
@@ -532,7 +539,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               Icons.camera_alt_outlined,
                               size: 19,
                             ),
-                            label: const Text('Camera'),
+                            label: const Text(
+                              'Camera',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                         ),
                       ],
@@ -546,9 +557,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           fontSize: 12,
                         ),
                       ),
-               
                     ],
-                
+
                     const SizedBox(height: 22),
                     _buildTextField(
                       'Or paste image link',
@@ -563,194 +573,214 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       nameController,
                       icon: Icons.badge_outlined,
                     ),
-                _editSectionTitle(
-                  'Generate with LinkUp AI',
-                  Icons.auto_awesome_rounded,
-                ),
-                _buildTextField(
-                  'Describe your profile image',
-                  aiPromptController,
-                  icon: Icons.auto_awesome_outlined,
-                  hint: 'A smiling creator portrait…',
-                ),
-                Wrap(
-                  spacing: 6,
-                  children: [
-                    for (final style in const [
-                      'clean digital portrait',
-                      'anime avatar',
-                      '3D cartoon avatar',
-                      'photorealistic portrait',
-                      'cyberpunk portrait',
-                    ])
-                      ChoiceChip(
-                        label: Text(
-                          style,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: aiStyle == style
-                                ? Colors.white
-                                : Colors.white70,
-                          ),
-                        ),
-                        selected: aiStyle == style,
-                        selectedColor: const Color(0xFF2563EB),
-                        backgroundColor: Colors.white.withValues(alpha: 0.07),
-                        side: BorderSide(
-                          color: Colors.white.withValues(alpha: 0.14),
-                        ),
-                        showCheckmark: false,
-                        onSelected: (_) =>
-                            setDialogState(() => aiStyle = style),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                if (generatedImage != null) ...[
-                  Center(
-                    child: ClipOval(
-                      child: Image.memory(
-                        generatedImage!.bytes,
-                        width: 110,
-                        height: 110,
-                        fit: BoxFit.cover,
-                      ),
+                    _editSectionTitle(
+                      'Generate with LinkUp AI',
+                      Icons.auto_awesome_rounded,
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                ],
-                if (aiError != null) ...[
-                  Text(
-                    aiError!,
-                    style: const TextStyle(color: Colors.redAccent, fontSize: 12),
-                  ),
-                  const SizedBox(height: 8),
-                ],
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: generatingImage
-                            ? null
-                            : () async {
-                                setDialogState(() {
-                                  generatingImage = true;
-                                  aiError = null;
-                                });
-                                try {
-                                  final image = await LinkUpAIService()
-                                      .generateProfileImage(
-                                        aiPromptController.text,
-                                        style: aiStyle,
-                                      );
-                                  setDialogState(
-                                    () => generatedImage = image,
-                                  );
-                                } catch (error) {
-                                  setDialogState(
-                                    () => aiError = error.toString(),
-                                  );
-                                } finally {
-                                  setDialogState(
-                                    () => generatingImage = false,
-                                  );
-                                }
-                              },
-                        style: FilledButton.styleFrom(
-                          backgroundColor: const Color(0xFF2563EB),
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 13),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                        ),
-                        icon: generatingImage
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.auto_awesome_rounded, size: 18),
-                        label: Text(
-                          generatedImage == null ? 'Generate' : 'Regenerate',
-                        ),
-                      ),
+                    _buildTextField(
+                      'Describe your profile image',
+                      aiPromptController,
+                      icon: Icons.auto_awesome_outlined,
+                      hint: 'A smiling creator portrait…',
                     ),
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        for (final style in const [
+                          'clean digital portrait',
+                          'anime avatar',
+                          '3D cartoon avatar',
+                          'photorealistic portrait',
+                          'cyberpunk portrait',
+                        ])
+                          ChoiceChip(
+                            label: Text(
+                              style,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: aiStyle == style
+                                    ? Colors.white
+                                    : Colors.white70,
+                              ),
+                            ),
+                            selected: aiStyle == style,
+                            selectedColor: const Color(0xFF2563EB),
+                            backgroundColor: Colors.white.withValues(
+                              alpha: 0.07,
+                            ),
+                            side: BorderSide(
+                              color: Colors.white.withValues(alpha: 0.14),
+                            ),
+                            showCheckmark: false,
+                            onSelected: (_) =>
+                                setDialogState(() => aiStyle = style),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
                     if (generatedImage != null) ...[
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: FilledButton(
-                          onPressed: uploadingImage
-                              ? null
-                              : () async {
-                                  setDialogState(
-                                    () => uploadingImage = true,
-                                  );
-                                  final url = await uploadImageBytesToImgBB(
-                                    generatedImage!.bytes,
-                                  );
-                                  setDialogState(() {
-                                    uploadingImage = false;
-                                    if (url == null) {
-                                      aiError =
-                                          'Could not upload the generated image.';
-                                    } else {
-                                      imageController.text = url;
+                      Center(
+                        child: ClipOval(
+                          child: Image.memory(
+                            generatedImage!.bytes,
+                            width: 110,
+                            height: 110,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    if (aiError != null) ...[
+                      Text(
+                        aiError!,
+                        style: const TextStyle(
+                          color: Colors.redAccent,
+                          fontSize: 12,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: generatingImage
+                                ? null
+                                : () async {
+                                    setDialogState(() {
+                                      generatingImage = true;
                                       aiError = null;
+                                    });
+                                    try {
+                                      final image = await LinkUpAIService()
+                                          .generateProfileImage(
+                                            aiPromptController.text,
+                                            style: aiStyle,
+                                          );
+                                      setDialogState(
+                                        () => generatedImage = image,
+                                      );
+                                    } catch (error) {
+                                      setDialogState(
+                                        () => aiError = error.toString(),
+                                      );
+                                    } finally {
+                                      setDialogState(
+                                        () => generatingImage = false,
+                                      );
                                     }
-                                  });
-                                  if (url != null) {
-                                    Get.snackbar(
-                                      'Profile image ready',
-                                      'Tap Save to use the generated image.',
-                                    );
-                                  }
-                                },
-                          style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFF7C3AED),
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 13),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(16),
+                                  },
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF2563EB),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 13),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                            ),
+                            icon: generatingImage
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.auto_awesome_rounded,
+                                    size: 18,
+                                  ),
+                            label: Text(
+                              generatedImage == null
+                                  ? 'Generate'
+                                  : 'Regenerate',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
-                          child: Text(
-                            uploadingImage ? 'Uploading…' : 'Use this image',
-                          ),
                         ),
-                      ),
-                    ],
-                  ],
-                ),
-                _editSectionTitle('Social links', Icons.link_rounded),
-                _buildTextField(
-                  'Facebook',
-                  fbController,
-                  icon: Icons.facebook_rounded,
-                  hint: 'facebook.com/yourname',
-                  keyboardType: TextInputType.url,
-                ),
-                _buildTextField(
-                  'Instagram',
-                  instaController,
-                  icon: Icons.camera_alt_outlined,
-                  hint: 'instagram.com/yourname',
-                  keyboardType: TextInputType.url,
-                ),
-                _buildTextField(
-                  'Twitter / X',
-                  twController,
-                  icon: Icons.alternate_email_rounded,
-                  hint: 'x.com/yourname',
-                  keyboardType: TextInputType.url,
-                ),
-                _buildTextField(
-                  'YouTube',
-                  ytController,
-                  icon: Icons.play_circle_outline_rounded,
-                  hint: 'youtube.com/@yourchannel',
-                  keyboardType: TextInputType.url,
-                ),
+                        if (generatedImage != null) ...[
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: FilledButton(
+                              onPressed: uploadingImage
+                                  ? null
+                                  : () async {
+                                      setDialogState(
+                                        () => uploadingImage = true,
+                                      );
+                                      final url = await uploadImageBytesToImgBB(
+                                        generatedImage!.bytes,
+                                      );
+                                      setDialogState(() {
+                                        uploadingImage = false;
+                                        if (url == null) {
+                                          aiError =
+                                              'Could not upload the generated image.';
+                                        } else {
+                                          imageController.text = url;
+                                          aiError = null;
+                                        }
+                                      });
+                                      if (url != null) {
+                                        Get.snackbar(
+                                          'Profile image ready',
+                                          'Tap Save to use the generated image.',
+                                        );
+                                      }
+                                    },
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFF7C3AED),
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 13,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                              ),
+                              child: Text(
+                                uploadingImage
+                                    ? 'Uploading…'
+                                    : 'Use this image',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    _editSectionTitle('Social links', Icons.link_rounded),
+                    _buildTextField(
+                      'Facebook',
+                      fbController,
+                      icon: Icons.facebook_rounded,
+                      hint: 'facebook.com/yourname',
+                      keyboardType: TextInputType.url,
+                    ),
+                    _buildTextField(
+                      'Instagram',
+                      instaController,
+                      icon: Icons.camera_alt_outlined,
+                      hint: 'instagram.com/yourname',
+                      keyboardType: TextInputType.url,
+                    ),
+                    _buildTextField(
+                      'Twitter / X',
+                      twController,
+                      icon: Icons.alternate_email_rounded,
+                      hint: 'x.com/yourname',
+                      keyboardType: TextInputType.url,
+                    ),
+                    _buildTextField(
+                      'YouTube',
+                      ytController,
+                      icon: Icons.play_circle_outline_rounded,
+                      hint: 'youtube.com/@yourchannel',
+                      keyboardType: TextInputType.url,
+                    ),
                     const SizedBox(height: 22),
                     Row(
                       children: [
@@ -764,9 +794,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               side: BorderSide(
                                 color: Colors.white.withValues(alpha: 0.22),
                               ),
-                              padding: const EdgeInsets.symmetric(
-                                vertical: 14,
-                              ),
+                              padding: const EdgeInsets.symmetric(vertical: 14),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(16),
                               ),
@@ -780,10 +808,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           child: DecoratedBox(
                             decoration: BoxDecoration(
                               gradient: const LinearGradient(
-                                colors: [
-                                  Color(0xFF2563EB),
-                                  Color(0xFF7C3AED),
-                                ],
+                                colors: [Color(0xFF2563EB), Color(0xFF7C3AED)],
                               ),
                               borderRadius: BorderRadius.circular(16),
                             ),
@@ -837,14 +862,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                           size: 19,
                                         ),
                                       const SizedBox(width: 8),
-                                      Text(
-                                        savingProfile
-                                            ? 'Saving…'
-                                            : 'Save changes',
-                                        style: GoogleFonts.poppins(
-                                          color: Colors.white,
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w700,
+                                      Flexible(
+                                        child: Text(
+                                          savingProfile
+                                              ? 'Saving…'
+                                              : 'Save changes',
+                                          style: GoogleFonts.poppins(
+                                            color: Colors.white,
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
                                         ),
                                       ),
                                     ],
@@ -882,10 +911,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         decoration: InputDecoration(
           labelText: label,
           hintText: hint,
-          labelStyle: GoogleFonts.poppins(
-            color: Colors.white70,
-            fontSize: 13,
-          ),
+          labelStyle: GoogleFonts.poppins(color: Colors.white70, fontSize: 13),
           hintStyle: GoogleFonts.poppins(
             color: Colors.white.withValues(alpha: 0.35),
             fontSize: 13,
@@ -897,15 +923,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
           fillColor: Colors.white.withValues(alpha: 0.07),
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(16),
-            borderSide: BorderSide(
-              color: Colors.white.withValues(alpha: 0.12),
-            ),
+            borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
           ),
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(16),
-            borderSide: BorderSide(
-              color: Colors.white.withValues(alpha: 0.12),
-            ),
+            borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(16),
@@ -923,12 +945,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
         children: [
           Icon(icon, color: const Color(0xFF60A5FA), size: 18),
           const SizedBox(width: 8),
-          Text(
-            title,
-            style: GoogleFonts.poppins(
-              color: Colors.white,
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
+          Expanded(
+            child: Text(
+              title,
+              style: GoogleFonts.poppins(
+                color: Colors.white,
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
           ),
         ],
@@ -944,8 +970,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Widget build(BuildContext context) {
     final size = MediaQuery.of(context).size;
     final isTablet = size.width > 600;
-    final crossAxisCount = isTablet ? 4 : 3;
-    final gridHPad = isTablet ? size.width * 0.05 : 12.0;
+    final isNarrow = size.width < 360;
+    // Large system font sizes must not push the header column out of
+    // its fixed-height app bar.
+    final textScale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.6);
+    final crossAxisCount = isTablet ? 4 : (size.width < 320 ? 2 : 3);
+    final gridHPad = isTablet ? size.width * 0.05 : (isNarrow ? 8.0 : 12.0);
 
     return Scaffold(
       backgroundColor: const Color(0xFF081226),
@@ -979,7 +1009,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           slivers: [
             // ── Sliver app bar with cover gradient ──────────────
             SliverAppBar(
-              expandedHeight: isTablet ? 240 : 200,
+              expandedHeight: (isTablet ? 240 : 200) * textScale,
               pinned: true,
               backgroundColor: const Color(0xFF081226),
               leading: Navigator.canPop(context)
@@ -1035,7 +1065,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        const SizedBox(height: 20),
+                        SizedBox(height: isNarrow ? 8 : 20),
                         // Avatar (tap your own photo to edit/upload)
                         GestureDetector(
                           onTap: () {
@@ -1053,31 +1083,37 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           child: Stack(
                             children: [
                               Container(
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            border: Border.all(color: Colors.white, width: 3),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.3),
-                                blurRadius: 20,
-                                spreadRadius: 2,
-                              ),
-                            ],
-                          ),
-                          child: CircleAvatar(
-                            radius: isTablet ? 55 : 46,
-                            backgroundImage: user.image != null
-                                ? NetworkImage(user.image!) as ImageProvider
-                                : null,
-                            backgroundColor: const Color(0xFF263B67),
-                            child: user.image == null
-                                ? Icon(
-                                    Icons.person_rounded,
-                                    size: isTablet ? 50 : 40,
-                                    color: Colors.white70,
-                                  )
-                                : null,
-                          ),
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: Colors.white,
+                                    width: 3,
+                                  ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(
+                                        alpha: 0.3,
+                                      ),
+                                      blurRadius: 20,
+                                      spreadRadius: 2,
+                                    ),
+                                  ],
+                                ),
+                                child: CircleAvatar(
+                                  radius: isTablet ? 55 : (isNarrow ? 38 : 46),
+                                  backgroundImage: user.image != null
+                                      ? NetworkImage(user.image!)
+                                            as ImageProvider
+                                      : null,
+                                  backgroundColor: const Color(0xFF263B67),
+                                  child: user.image == null
+                                      ? Icon(
+                                          Icons.person_rounded,
+                                          size: isTablet ? 50 : 40,
+                                          color: Colors.white70,
+                                        )
+                                      : null,
+                                ),
                               ),
                               if (isMe)
                                 Positioned(
@@ -1133,23 +1169,33 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ),
                         const SizedBox(height: 10),
                         // Name
-                        Text(
-                          "${user.name ?? "Username"}${isMe ? " ✦" : ""}",
-                          style: GoogleFonts.poppins(
-                            color: Colors.white,
-                            fontSize: isTablet ? 22 : 18,
-                            fontWeight: FontWeight.w700,
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Text(
+                            "${_safeDisplayName(user.name)}${isMe ? " ✦" : ""}",
+                            style: GoogleFonts.poppins(
+                              color: Colors.white,
+                              fontSize: isTablet ? 22 : 18,
+                              fontWeight: FontWeight.w700,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
                           ),
                         ),
                         const SizedBox(height: 2),
-                        Text(
-                          user.email ?? "",
-                          style: GoogleFonts.poppins(
-                            color: Colors.white70,
-                            fontSize: 12,
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Text(
+                            user.email ?? "",
+                            style: GoogleFonts.poppins(
+                              color: Colors.white70,
+                              fontSize: 12,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                         ),
                       ],
                     ),
@@ -1239,6 +1285,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                       isMe
                                           ? 'You are live now'
                                           : 'Tap to watch — no code needed',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
                                       style: GoogleFonts.poppins(
                                         color: Colors.white.withValues(
                                           alpha: 0.85,
@@ -1294,27 +1342,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   const SizedBox(height: 16),
 
                   // ── Social links ──────────────────────────────
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: 12,
+                    runSpacing: 12,
                     children: [
                       _SocialBtn(
                         icon: FontAwesomeIcons.facebook,
                         color: const Color(0xFF1877F2),
                         onTap: () => openLink(user.facebook),
                       ),
-                      const SizedBox(width: 12),
                       _SocialBtn(
                         icon: FontAwesomeIcons.instagram,
                         color: const Color(0xFFE1306C),
                         onTap: () => openLink(user.instagram),
                       ),
-                      const SizedBox(width: 12),
                       _SocialBtn(
                         icon: FontAwesomeIcons.twitter,
                         color: const Color(0xFF1DA1F2),
                         onTap: () => openLink(user.twitter),
                       ),
-                      const SizedBox(width: 12),
                       _SocialBtn(
                         icon: FontAwesomeIcons.youtube,
                         color: const Color(0xFFFF0000),
@@ -1431,17 +1478,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Row(
                       children: [
-                        Text(
-                          isMe
-                              ? "Your Videos"
-                              : "${user.name ?? "User"}'s Videos",
-                          style: GoogleFonts.poppins(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
+                        Expanded(
+                          child: Text(
+                            isMe
+                                ? "Your Videos"
+                                : "${_safeDisplayName(user.name)}'s Videos",
+                            style: GoogleFonts.poppins(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        const Spacer(),
+                        const SizedBox(width: 12),
                         Obx(
                           () => Container(
                             padding: const EdgeInsets.symmetric(
@@ -1520,8 +1571,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   videoId: video.id ?? "",
                                   thumbnailUrl: video.thumbnailUrl,
                                   previewOnly: true,
-                                  onPreviewTap: () =>
-                                      _openVideoInForYou(video),
+                                  onPreviewTap: () => _openVideoInForYou(video),
                                 ),
                                 // Download option on every profile video.
                                 Positioned(
@@ -1582,8 +1632,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                               audioTrackName:
                                                   video.feedAudioTrackName ??
                                                   '',
-                                              thumbnailUrl:
-                                                  video.thumbnailUrl,
+                                              thumbnailUrl: video.thumbnailUrl,
                                               createdAt: video.createdAt,
                                             );
                                           } else if (action == 'delete') {
@@ -1628,21 +1677,27 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 color: Color(0xFFFF647F),
                               ),
                               const SizedBox(width: 7),
-                              Text(
-                                'Live history',
-                                style: GoogleFonts.poppins(
-                                  color: Colors.white,
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w700,
+                              Expanded(
+                                child: Text(
+                                  'Live history',
+                                  style: GoogleFonts.poppins(
+                                    color: Colors.white,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
                               ),
-                              const Spacer(),
+                              const SizedBox(width: 8),
                               Text(
                                 '${history.length} sessions',
                                 style: GoogleFonts.poppins(
                                   color: Colors.white54,
                                   fontSize: 11,
                                 ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ],
                           ),
@@ -1673,8 +1728,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                     width: 38,
                                     height: 38,
                                     decoration: BoxDecoration(
-                                      color: const Color(0xFFFF3E67)
-                                          .withValues(alpha: 0.14),
+                                      color: const Color(
+                                        0xFFFF3E67,
+                                      ).withValues(alpha: 0.14),
                                       borderRadius: BorderRadius.circular(11),
                                     ),
                                     child: const Icon(
@@ -1703,6 +1759,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                         const SizedBox(height: 2),
                                         Text(
                                           'You were live on $dateLabel',
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
                                           style: GoogleFonts.poppins(
                                             color: Colors.white54,
                                             fontSize: 10,
@@ -1715,10 +1773,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   if (isMe)
                                     IconButton(
                                       tooltip: 'Delete live history',
-                                      onPressed: () =>
-                                          _deleteOwnLiveHistory(
-                                            session['id']?.toString() ?? '',
-                                          ),
+                                      onPressed: () => _deleteOwnLiveHistory(
+                                        session['id']?.toString() ?? '',
+                                      ),
                                       visualDensity: VisualDensity.compact,
                                       icon: const Icon(
                                         Icons.delete_outline_rounded,
@@ -1782,7 +1839,7 @@ class _StatCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 14),
+      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 6),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.07),
         borderRadius: BorderRadius.circular(16),
@@ -1790,18 +1847,25 @@ class _StatCard extends StatelessWidget {
       ),
       child: Column(
         children: [
-          Text(
-            _fmt(value),
-            style: GoogleFonts.poppins(
-              color: Colors.white,
-              fontSize: 20,
-              fontWeight: FontWeight.w700,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              _fmt(value),
+              style: GoogleFonts.poppins(
+                color: Colors.white,
+                fontSize: 20,
+                fontWeight: FontWeight.w700,
+              ),
+              maxLines: 1,
             ),
           ),
           const SizedBox(height: 2),
           Text(
             label,
             style: GoogleFonts.poppins(color: Colors.white70, fontSize: 12),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
           ),
         ],
       ),
@@ -1879,15 +1943,17 @@ class _ActionButton extends StatelessWidget {
           children: [
             Icon(icon, color: Colors.white, size: 18),
             const SizedBox(width: 8),
-            Text(
-              label,
-              style: GoogleFonts.poppins(
-                color: Colors.white,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
+            Flexible(
+              child: Text(
+                label,
+                style: GoogleFonts.poppins(
+                  color: Colors.white,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
             ),
           ],
         ),
@@ -2008,22 +2074,28 @@ class _InviteFriendsCard extends StatelessWidget {
                 child: Icon(Icons.card_giftcard_rounded, color: Colors.white),
               ),
               SizedBox(width: 11),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Invite Friends',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 17,
-                      fontWeight: FontWeight.w700,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Invite Friends',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                  ),
-                  Text(
-                    'Share LinkUp with your friends',
-                    style: TextStyle(color: Color(0xFFE0D6FF), fontSize: 12),
-                  ),
-                ],
+                    Text(
+                      'Share LinkUp with your friends',
+                      style: TextStyle(color: Color(0xFFE0D6FF), fontSize: 12),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
               ),
             ],
           ),

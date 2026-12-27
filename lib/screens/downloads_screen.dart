@@ -105,7 +105,8 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                   color: const Color(0xFF101B33),
                   borderRadius: BorderRadius.circular(18),
                   child: ListTile(
-                    onTap: () => Get.to(() => _DownloadedVideoPlayer(video: video)),
+                    onTap: () =>
+                        Get.to(() => _DownloadedVideoPlayer(video: video)),
                     contentPadding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
                     leading: Container(
                       width: 52,

@@ -103,7 +103,7 @@ class UploadController extends GetxController {
 
       final sizeMb = (originalSize / (1024 * 1024)).toStringAsFixed(0);
       throw Exception(
-        'Video is $sizeMb MB even after compression ' 
+        'Video is $sizeMb MB even after compression '
         '(max $maxVideoSizeMB MB). Please trim it and try again.',
       );
     } finally {
@@ -151,8 +151,8 @@ class UploadController extends GetxController {
         uploadTask,
         onProgress: (progress) {
           if (!progress.isFinite || progress < 0) return;
-          uploadProgress.value =
-              (0.15 + 0.8 * progress.clamp(0.0, 1.0)).toDouble();
+          uploadProgress.value = (0.15 + 0.8 * progress.clamp(0.0, 1.0))
+              .toDouble();
         },
       );
       if (result.status != TaskStatus.complete) {
@@ -167,9 +167,7 @@ class UploadController extends GetxController {
       final responseData = result.responseBody == null
           ? null
           : jsonDecode(result.responseBody!);
-      final secureUrl = responseData is Map
-          ? responseData['secure_url']
-          : null;
+      final secureUrl = responseData is Map ? responseData['secure_url'] : null;
       if (secureUrl is! String || secureUrl.isEmpty) {
         throw Exception("Cloudinary did not return secure_url");
       }
