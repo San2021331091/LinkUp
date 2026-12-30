@@ -5,7 +5,7 @@
 // with the same message protocol the Flutter app already speaks:
 //   server -> joined {viewer_id, ice_servers}, viewer_joined, offer,
 //             answer, chat, host_left, viewer_left, error, chat_error
-//   client -> ready, offer, answer, chat
+//   client -> ready, offer, answer, ice, chat
 //
 // Media is still peer-to-peer WebRTC. STUN alone cannot relay media on
 // restrictive networks; set ICE_SERVERS_JSON (with a TURN server) as a
@@ -227,6 +227,32 @@ export class LiveRoom {
           viewer_id: peer.viewerId,
           sdp: message.sdp,
         });
+      }
+      return;
+    }
+
+    if (type === 'ice' && typeof message.candidate === 'string' && message.candidate) {
+      // ICE trickle: forward each candidate as it is gathered, in
+      // whichever direction it is travelling.
+      const ice = {
+        candidate: message.candidate,
+        sdp_mid: typeof message.sdp_mid === 'string' ? message.sdp_mid : null,
+        sdp_m_line_index:
+          typeof message.sdp_m_line_index === 'number'
+            ? message.sdp_m_line_index
+            : null,
+      };
+      if (peer.role === 'host') {
+        const target = [...this.peers.values()].find(
+          (candidate) =>
+            candidate.role === 'viewer' && candidate.viewerId === message.viewer_id,
+        );
+        if (target) this.send(target, { type: 'ice', ...ice });
+      } else {
+        const host = this.host();
+        if (host) {
+          this.send(host, { type: 'ice', viewer_id: peer.viewerId, ...ice });
+        }
       }
       return;
     }

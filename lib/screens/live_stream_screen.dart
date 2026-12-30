@@ -13,24 +13,29 @@ import 'package:vibely/widgets/live_chat_panel.dart';
 const _liveBackground = Color(0xFF001527);
 const _liveAccent = Color(0xFFFF3E67);
 
-Future<void> _waitForIceGathering(RTCPeerConnection peer) async {
-  if (peer.iceGatheringState ==
-      RTCIceGatheringState.RTCIceGatheringStateComplete) {
-    return;
+// ICE trickle: candidates are sent as they are gathered instead of
+// waiting for gathering to complete before sending the offer/answer.
+// A candidate can arrive before the remote description is set, so
+// each side queues early candidates and flushes them afterwards.
+RTCIceCandidate? _iceCandidateFromMessage(Map<String, dynamic> message) {
+  final candidate = message['candidate']?.toString();
+  if (candidate == null || candidate.isEmpty) return null;
+  return RTCIceCandidate(
+    candidate,
+    message['sdp_mid']?.toString(),
+    (message['sdp_m_line_index'] as num?)?.toInt(),
+  );
+}
+
+Future<void> _addIceCandidate(
+  RTCPeerConnection peer,
+  RTCIceCandidate candidate,
+) async {
+  try {
+    await peer.addCandidate(candidate);
+  } catch (_) {
+    // A stale candidate for a replaced peer must not break the call.
   }
-  final complete = Completer<void>();
-  peer.onIceGatheringState = (state) {
-    if (state == RTCIceGatheringState.RTCIceGatheringStateComplete &&
-        !complete.isCompleted) {
-      complete.complete();
-    }
-  };
-  if (peer.iceGatheringState ==
-      RTCIceGatheringState.RTCIceGatheringStateComplete) {
-    return;
-  }
-  await complete.future.timeout(const Duration(seconds: 6), onTimeout: () {});
-  peer.onIceGatheringState = null;
 }
 
 List<Map<String, dynamic>> _parseIceServers(dynamic raw) {
@@ -56,6 +61,8 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
   final RTCVideoRenderer _cameraRenderer = RTCVideoRenderer();
   late final Future<void> _rendererInitialization;
   final Map<String, RTCPeerConnection> _viewerPeers = {};
+  final Map<String, List<RTCIceCandidate>> _pendingViewerIce = {};
+  final Set<String> _answeredViewers = {};
   final List<Map<String, dynamic>> _chatMessages = [];
   LiveSignalingClient? _signaling;
   StreamSubscription<Map<String, dynamic>>? _signalingSubscription;
@@ -238,16 +245,29 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
       case 'answer':
         final viewerId = message['viewer_id']?.toString();
         final sdp = message['sdp']?.toString();
+        if (viewerId != null && sdp != null && sdp.isNotEmpty) {
+          unawaited(_setViewerAnswer(viewerId, sdp));
+        }
+        break;
+      case 'ice':
+        final viewerId = message['viewer_id']?.toString();
+        final candidate = _iceCandidateFromMessage(message);
         final peer = viewerId == null ? null : _viewerPeers[viewerId];
-        if (peer != null && sdp != null && sdp.isNotEmpty) {
-          unawaited(
-            peer.setRemoteDescription(RTCSessionDescription(sdp, 'answer')),
-          );
+        if (viewerId != null && candidate != null) {
+          if (peer != null && _answeredViewers.contains(viewerId)) {
+            unawaited(_addIceCandidate(peer, candidate));
+          } else {
+            (_pendingViewerIce[viewerId] ??= []).add(candidate);
+          }
         }
         break;
       case 'viewer_left':
         final viewerId = message['viewer_id']?.toString();
         final peer = viewerId == null ? null : _viewerPeers.remove(viewerId);
+        if (viewerId != null) {
+          _pendingViewerIce.remove(viewerId);
+          _answeredViewers.remove(viewerId);
+        }
         if (peer != null) unawaited(_disposePeer(peer));
         break;
       case 'error':
@@ -263,6 +283,22 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
     }
   }
 
+  Future<void> _setViewerAnswer(String viewerId, String sdp) async {
+    final peer = _viewerPeers[viewerId];
+    if (peer == null) return;
+    try {
+      await peer.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
+    } catch (_) {
+      return;
+    }
+    if (_viewerPeers[viewerId] != peer) return;
+    _answeredViewers.add(viewerId);
+    final pending = _pendingViewerIce.remove(viewerId) ?? const [];
+    for (final candidate in pending) {
+      await _addIceCandidate(peer, candidate);
+    }
+  }
+
   Future<void> _offerToViewer(String viewerId) async {
     if (_cameraStream == null || _ending) return;
     final stale = _viewerPeers.remove(viewerId);
@@ -270,15 +306,25 @@ class _LiveStreamHostScreenState extends State<LiveStreamHostScreen> {
     try {
       final peer = await createPeerConnection({'iceServers': _iceServers});
       _viewerPeers[viewerId] = peer;
+      _answeredViewers.remove(viewerId);
+      _pendingViewerIce.remove(viewerId);
+      peer.onIceCandidate = (candidate) {
+        final value = candidate.candidate;
+        if (value == null || value.isEmpty) return;
+        _signaling?.send({
+          'type': 'ice',
+          'viewer_id': viewerId,
+          'candidate': value,
+          'sdp_mid': candidate.sdpMid,
+          'sdp_m_line_index': candidate.sdpMLineIndex,
+        });
+      };
       for (final track in _cameraStream!.getTracks()) {
         await peer.addTrack(track, _cameraStream!);
       }
       final offer = await peer.createOffer();
-      final iceComplete = _waitForIceGathering(peer);
       await peer.setLocalDescription(offer);
-      await iceComplete;
-      final local = await peer.getLocalDescription();
-      final sdp = local?.sdp;
+      final sdp = offer.sdp;
       if (sdp == null || sdp.isEmpty) {
         throw StateError('Could not prepare the camera stream.');
       }
@@ -582,6 +628,8 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
   final RTCVideoRenderer _viewerRenderer = RTCVideoRenderer();
   late final Future<void> _rendererInitialization;
   RTCPeerConnection? _peer;
+  final List<RTCIceCandidate> _pendingHostIce = [];
+  bool _hostRemoteDescriptionSet = false;
   final List<Map<String, dynamic>> _chatMessages = [];
   LiveSignalingClient? _signaling;
   StreamSubscription<Map<String, dynamic>>? _signalingSubscription;
@@ -726,6 +774,17 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
         final sdp = message['sdp']?.toString();
         if (sdp != null && sdp.isNotEmpty) unawaited(_answerHostOffer(sdp));
         break;
+      case 'ice':
+        final candidate = _iceCandidateFromMessage(message);
+        if (candidate != null) {
+          final peer = _peer;
+          if (peer != null && _hostRemoteDescriptionSet) {
+            unawaited(_addIceCandidate(peer, candidate));
+          } else {
+            _pendingHostIce.add(candidate);
+          }
+        }
+        break;
       case 'host_left':
         if (!_connectedCompleter.isCompleted) {
           _connectedCompleter.completeError(
@@ -751,6 +810,17 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
     try {
       final peer = await createPeerConnection({'iceServers': _iceServers});
       _peer = peer;
+      _hostRemoteDescriptionSet = false;
+      peer.onIceCandidate = (candidate) {
+        final value = candidate.candidate;
+        if (value == null || value.isEmpty) return;
+        _signaling?.send({
+          'type': 'ice',
+          'candidate': value,
+          'sdp_mid': candidate.sdpMid,
+          'sdp_m_line_index': candidate.sdpMLineIndex,
+        });
+      };
       peer.onTrack = (event) {
         if (event.streams.isNotEmpty) {
           _viewerRenderer.srcObject = event.streams.first;
@@ -778,12 +848,15 @@ class _LiveStreamViewerScreenState extends State<LiveStreamViewerScreen> {
         init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
       );
       await peer.setRemoteDescription(RTCSessionDescription(sdp, 'offer'));
+      _hostRemoteDescriptionSet = true;
+      final pending = List<RTCIceCandidate>.of(_pendingHostIce);
+      _pendingHostIce.clear();
+      for (final candidate in pending) {
+        await _addIceCandidate(peer, candidate);
+      }
       final answer = await peer.createAnswer();
-      final iceComplete = _waitForIceGathering(peer);
       await peer.setLocalDescription(answer);
-      await iceComplete;
-      final local = await peer.getLocalDescription();
-      final answerSdp = local?.sdp;
+      final answerSdp = answer.sdp;
       if (answerSdp == null || answerSdp.isEmpty) {
         throw StateError('Could not prepare the live connection.');
       }
